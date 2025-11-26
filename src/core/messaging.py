@@ -1,0 +1,41 @@
+# core/messaging.py
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Callable, Optional
+
+from .models import RangingResult
+
+
+class MessagingClient:
+    """
+    Anchor <-> Target 通信抽象。
+    初版可以用 TCP/UDP 实现，这里只定义接口。
+    """
+
+    def __init__(self, is_server: bool, host: str = "127.0.0.1", port: int = 50000):
+        self.is_server = is_server
+        self.host = host
+        self.port = port
+        self.sock = None
+        self.on_message: Optional[Callable[[dict], None]] = None
+
+    def start(self) -> None:
+        """启动通信（监听或连接）。"""
+        ...
+
+    def send_json(self, data: dict) -> None:
+        """发送一条 JSON 消息。"""
+        ...
+
+    def send_ranging_result(self, result: RangingResult) -> None:
+        """发送测距结果的帮助方法。"""
+        data = {"type": "ranging_result", "payload": asdict(result)}
+        self.send_json(data)
+
+    def receive_loop(self) -> None:
+        """
+        阻塞读取循环，可在单独线程中调用。
+        收到消息时触发 self.on_message 回调。
+        """
+        ...
