@@ -30,4 +30,17 @@ class OnsetDetector:
         """
         输出估计的 ToA（单位 s），并记录选中的候选。
         """
-        ...
+        if not detection_result.candidates:
+            return OnsetEstimate(chosen_candidate=None, estimated_time_s=None)
+
+        if detection_result.chosen_index is not None:
+            cand = detection_result.candidates[detection_result.chosen_index]
+        else:
+            if self.cfg.prefer_first_path:
+                cand = min(detection_result.candidates, key=lambda c: c.sample_index)
+            else:
+                cand = max(detection_result.candidates, key=lambda c: c.metric_value)
+
+        time_s = cand.sample_index / sample_rate
+        cand.time_offset_s = time_s
+        return OnsetEstimate(chosen_candidate=cand, estimated_time_s=time_s)

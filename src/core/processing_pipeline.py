@@ -105,19 +105,22 @@ class ProcessingPipeline:
         """
         初始化 beacon 波形（设计符号序列 + 调制）。
         """
-        ...
+        self.beacon_waveform = self.beacon_design.build_waveform(self.audio_cfg.sample_rate)
 
     def start_session(self, scenario_name: str) -> None:
         """
         开启新测距会话。
         """
-        ...
+        self.current_session = MeasurementSession(role=self.role, scenario=scenario_name)
+        self.audio.open()
+        if self.beacon_waveform is None:
+            self.init_beacon()
 
     def stop_session(self) -> None:
         """
         关闭会话，释放资源。
         """
-        ...
+        self.audio.close()
 
     # === 发射 / 录音基本操作 === #
 
@@ -125,13 +128,18 @@ class ProcessingPipeline:
         """
         播放 beacon 波形（用于一轮测距）。
         """
-        ...
+        if self.beacon_waveform is None:
+            self.init_beacon()
+        self.audio.play_blocking(self.beacon_waveform.samples)
 
     def record_once(self, duration_s: float) -> RawRecording:
         """
         简单阻塞式录音，用于 demo。
         """
-        ...
+        rec = self.audio.record_blocking(duration_s)
+        if self.current_session:
+            self.current_session.recordings.append(rec)
+        return rec
 
     # === 一次完整的“接收端处理 + 测距”步骤 === #
 

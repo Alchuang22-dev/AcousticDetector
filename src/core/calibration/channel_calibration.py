@@ -24,7 +24,7 @@ class ChannelCalibrator:
     """
 
     def __init__(self):
-        ...
+        pass
 
     def estimate_profile(
         self,
@@ -34,7 +34,15 @@ class ChannelCalibrator:
         """
         根据已知距离和测得 ToF 估计声速。
         """
-        ...
+        if measured_time_s <= 0:
+            sound_speed = 343.0
+        else:
+            sound_speed = known_distance_m / measured_time_s
+        return ChannelCalibrationProfile(
+            environment_id="default_env",
+            sound_speed=float(sound_speed),
+            meta={"known_distance_m": known_distance_m, "measured_time_s": measured_time_s},
+        )
 
     def adjust_distance(
         self,
@@ -44,4 +52,4 @@ class ChannelCalibrator:
         """
         根据环境 profile 对距离进行微调。
         """
-        ...
+        return distance_m * (profile.sound_speed / 343.0)

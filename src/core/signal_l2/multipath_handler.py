@@ -28,4 +28,14 @@ class MultipathHandler:
         self,
         detection_result: DetectionResult,
     ) -> MultipathAnalysisResult:
-        ...
+        if not detection_result.candidates:
+            return MultipathAnalysisResult(direct_path=None, reflected_paths=[])
+
+        # 优先按 sample_index 最早者作为直达，剩余视为反射
+        direct = min(detection_result.candidates, key=lambda c: c.sample_index)
+        reflected = [c for c in detection_result.candidates if c is not direct]
+        direct.is_direct_path = True
+        for c in reflected:
+            c.is_direct_path = False
+
+        return MultipathAnalysisResult(direct_path=direct, reflected_paths=reflected)

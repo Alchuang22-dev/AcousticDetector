@@ -24,7 +24,9 @@ class MatchedFilter:
         """
         根据已知 beacon 波形构造匹配滤波模板。
         """
-        ...
+        tpl = beacon.samples.astype(np.float32)
+        energy = np.linalg.norm(tpl) + 1e-12
+        return (tpl / energy)[::-1]  # 反转做相关
 
     def apply(
         self,
@@ -34,4 +36,6 @@ class MatchedFilter:
         """
         对接收信号进行匹配滤波 / 相关计算。
         """
-        ...
+        corr = np.correlate(received.astype(np.float32), template, mode="full")
+        lag_samples = np.arange(-(len(template) - 1), len(received))
+        return MatchedFilterResult(correlation=corr, lag_samples=lag_samples)
