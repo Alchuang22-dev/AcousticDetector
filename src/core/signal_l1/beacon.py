@@ -52,6 +52,14 @@ def _generate_gold_code(length: int, seed: int) -> np.ndarray:
     return gold.astype(np.float32)
 
 
+def _generate_orthogonal_tones(num: int, base_freq: float, spacing: float) -> np.ndarray:
+    """
+    Simple orthogonal set using different tone offsets (+/- spacing).
+    """
+    freqs = [base_freq + (i - num // 2) * spacing for i in range(num)]
+    return np.array(freqs, dtype=np.float32)
+
+
 @dataclass
 class BeaconDesign:
     """
@@ -115,6 +123,11 @@ class BeaconDesign:
         from .modulation import create_modulator  # 延迟导入避免循环
 
         seq = self.build_symbol_sequence()
+        # 若配置了正交索引，可在此调整载频/码型实现简易频分正交
+        if self.cfg.orthogonal_index is not None:
+            spacing = 800.0
+            seq.meta = {"orthogonal_index": self.cfg.orthogonal_index} if hasattr(seq, "meta") else {}
+            self.cfg.carrier_freq = self.cfg.carrier_freq + self.cfg.orthogonal_index * spacing
         modulator = create_modulator(self.cfg)
         wave = modulator.modulate(seq, sample_rate, self.cfg)
 

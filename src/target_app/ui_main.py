@@ -100,7 +100,7 @@ class TargetMainWindow(QtWidgets.QMainWindow):
     def update_distance_display(self, distance_m: float, quality: float) -> None:
         self.label_distance.setText(f"Distance: {distance_m:.2f} m")
         self.label_quality.setText(f"Quality: {quality:.2f}")
-        self.list_history.addItem(f"{len(self.list_history)+1:03d}: {distance_m:.3f} m | q={quality:.2f}")
+        self.list_history.addItem(f"{self.list_history.count()+1:03d}: {distance_m:.3f} m | q={quality:.2f}")
         self.list_history.scrollToBottom()
 
     def set_connection_status(self, text: str) -> None:

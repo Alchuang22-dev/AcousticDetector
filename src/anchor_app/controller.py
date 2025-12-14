@@ -171,11 +171,29 @@ class AnchorController:
 
     def update_local_ips(self) -> None:
         ips = []
+        # 1) gethostbyname (简单直取主机名对应 IP)
+        try:
+            addr = socket.gethostbyname(socket.gethostname())
+            if "." in addr and not addr.startswith("127."):
+                ips.append(addr)
+        except Exception:
+            pass
+        # 2) 枚举地址
         try:
             for info in socket.getaddrinfo(socket.gethostname(), None):
                 addr = info[4][0]
                 if "." in addr and not addr.startswith("127."):
                     ips.append(addr)
+        except Exception:
+            pass
+        # 3) 出口 IP
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            addr = s.getsockname()[0]
+            s.close()
+            if addr not in ips:
+                ips.append(addr)
         except Exception:
             pass
         ips = sorted(set(ips))

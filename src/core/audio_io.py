@@ -27,6 +27,7 @@ class AudioIO:
             self._sd = sd
         except ImportError:  # pragma: no cover - optional dependency
             self._sd = None
+        self._warmed = False
 
 
     def play_blocking(self, samples: np.ndarray) -> None:
@@ -49,6 +50,21 @@ class AudioIO:
             raise RuntimeError("sounddevice not available; cannot record audio")
         frames = int(duration_s * self.cfg.sample_rate)
         import time
+        # warm-up: discard a short pre-record on first call to avoid device wake-up gap
+        if not getattr(self, "_warmed", False):
+            warm_frames = min(frames, int(0.1 * self.cfg.sample_rate))
+            try:
+                _ = self._sd.rec(
+                    warm_frames,
+                    samplerate=self.cfg.sample_rate,
+                    channels=self.cfg.channels,
+                    dtype="float32",
+                )
+                self._sd.wait()
+            except Exception:
+                pass
+            self._warmed = True
+
         start_ts = time.monotonic()
         recorded = self._sd.rec(
             frames,

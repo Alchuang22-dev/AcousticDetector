@@ -43,6 +43,7 @@ class BeaconConfig:
     footer_symbols: int = 8                # 可选：结束序列长度
     modulation: Literal["bpsk", "qpsk", "fsk"] = "bpsk"
     amplitude: float = 0.7
+    orthogonal_index: int | None = None    # 可选：多设备正交索引用于频分或码分
 
 
 @dataclass
