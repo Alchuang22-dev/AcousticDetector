@@ -77,7 +77,7 @@ class AnchorController:
             dist = payload.get("distance_m")
             quality = payload.get("quality", 0.0)
             if dist is not None:
-                if quality >= 0.5:
+                if quality >= 0.5 and self.messaging.is_connected():
                     self.ui.update_distance_display(dist, quality)
                     self.ui.add_history_item(dist, quality)
         elif msg_type == "detection_report":
@@ -130,6 +130,7 @@ class AnchorController:
 
     def stop_measurement_loop(self) -> None:
         self.measure_timer.stop()
+        self.ui.update_distance_display(float("nan"), float("nan"))
 
     def run_health_check(self) -> None:
         self.apply_ui_settings()

@@ -44,8 +44,8 @@ class TargetController:
 
     def start(self) -> None:
         self.messaging.on_message = self._handle_message_threadsafe
-        self.start_messaging(self.messaging.host, self.messaging.port)
-        # Schedule next cycle_id increment
+        # 不自动连接，等待用户点击 Connect；保持 idle 状态
+        self.ui.set_connection_status("idle")
         self.session_state.current_cycle_id = 0
 
     def start_messaging(self, host: str, port: int) -> None:
@@ -64,7 +64,7 @@ class TargetController:
             dist = payload.get("distance_m")
             quality = payload.get("quality", 0.0)
             if dist is not None:
-                if quality >= 0.5:
+                if quality >= 0.5 and self.messaging.is_connected():
                     self.ui.update_distance_display(dist, quality)
         elif msg_type == "detection_report":
             # Target may ignore for now or future fusion; placeholder
@@ -110,6 +110,7 @@ class TargetController:
 
     def stop_measurement_loop(self) -> None:
         self.measure_timer.stop()
+        self.ui.update_distance_display(float("nan"), float("nan"))
 
     def on_new_result(self, result: RangingResult) -> None:
         self.ui.update_distance_display(result.distance_m, result.quality)

@@ -85,6 +85,21 @@ class MessagingClient:
     def is_connected(self) -> bool:
         return self._conn is not None
 
+    def stop(self) -> None:
+        self._running = False
+        try:
+            if self._conn:
+                self._conn.close()
+        except Exception:
+            pass
+        try:
+            if self.sock:
+                self.sock.close()
+        except Exception:
+            pass
+        self._conn = None
+        self.sock = None
+
     def receive_loop(self) -> None:
         """
         阻塞读取循环，可在单独线程中调用。
