@@ -1,19 +1,23 @@
 # config.py
-import numpy as np
 
-# --- 声学参数 ---
-SAMPLE_RATE = 48000       # 采样率
-CHIRP_DURATION = 0.05     # Chirp信号持续时间 (秒)，越短FPS越高，但能量越低
-F_START = 2000            # Chirp起始频率 (Hz)
-F_END = 6000              # Chirp结束频率 (Hz)
-SOUND_SPEED = 343.0       # 声速 (m/s)
+# Audio Settings
+SAMPLE_RATE = 48000
+DURATION = 0.15          # Chirp 信号长度
+RECORD_DURATION = 2.0    # 录音时长 (适当加长以容纳网络延迟)
 
-# --- 录音与调度参数 ---
-# 录音总时长需要覆盖：信号发出 + 传播时间 + 锚节点处理延迟 + 回传传播时间
-RECORD_DURATION = 1.0     # 每次测距录音时长 (秒)
-ANCHOR_DELAY = 0.2        # 锚节点在开始录音后，延迟多久播放声音 (秒)
-                          # 必须大于Target声音到达Anchor的时间，避免重叠
+# Orthogonal Signals (正交信号)
+# Target 使用低频段
+TARGET_F_START = 15000
+TARGET_F_END = 18000
 
-# --- 网络参数 ---
-PORT = 9999               # 通信端口
-BUFFER_SIZE = 1024        # 网络缓冲区大小
+# Anchor 使用高频段
+ANCHOR_F_START = 19000
+ANCHOR_F_END = 22000
+
+# Timing
+BEACON_INTERVAL = 1.5      # Anchor 循环发送信号的间隔 (秒)
+ANCHOR_DELAY_SILENCE = 0.5 # Anchor 录音前的一小段静音
+
+# Network
+PORT = 65432
+SPEED_OF_SOUND = 343.0

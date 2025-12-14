@@ -5,8 +5,6 @@ import threading
 import numpy as np
 import sounddevice as sd
 import time
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import config
 import dsp_utils
 import comms
@@ -14,60 +12,62 @@ import comms
 class TargetApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Target Device") # EN
-        self.root.geometry("800x600")
+        self.root.title("Target Node (Client)")
+        self.root.geometry("500x450")
         
         self.comm = comms.TargetComms()
-        self.is_measuring = False
+        self.is_looping = False
+        self.stop_event = threading.Event()
         
-        # Signal Preparation
-        self.chirp = dsp_utils.generate_chirp(config.CHIRP_DURATION, config.SAMPLE_RATE, config.F_START, config.F_END)
+        # --- 信号准备 ---
+        self.chirp_own = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
+        self.chirp_anchor = dsp_utils.generate_chirp(config.ANCHOR_F_START, config.ANCHOR_F_END)
+        
+        # 播放缓冲：Target 收到 SYNC 后立即播放
         rec_samples = int(config.RECORD_DURATION * config.SAMPLE_RATE)
         self.play_buffer = np.zeros(rec_samples)
-        self.play_buffer[:len(self.chirp)] = self.chirp
+        # 稍微延迟一点点播放，避免和 Anchor 的声音完全重叠（虽然是正交的，但为了波形好看）
+        start_idx = int(0.1 * config.SAMPLE_RATE) 
+        self.play_buffer[start_idx : start_idx + len(self.chirp_own)] = self.chirp_own
         
         self._setup_ui()
         
     def _setup_ui(self):
-        control_frame = ttk.Frame(self.root, padding="10")
-        control_frame.pack(side=tk.LEFT, fill=tk.Y)
+        frame = ttk.Frame(self.root, padding="20")
+        frame.pack(fill=tk.BOTH, expand=True)
         
-        ttk.Label(control_frame, text="Anchor IP:").pack(anchor=tk.W) # EN
-        self.ip_entry = ttk.Entry(control_frame)
-        self.ip_entry.insert(0, "127.0.0.1")
-        self.ip_entry.pack(fill=tk.X, pady=5)
+        # 连接区域
+        conn_frame = ttk.Labelframe(frame, text="Connection", padding="10")
+        conn_frame.pack(fill=tk.X, pady=5)
         
-        self.connect_btn = ttk.Button(control_frame, text="Connect to Anchor", command=self.connect_anchor) # EN
-        self.connect_btn.pack(fill=tk.X, pady=5)
+        ttk.Label(conn_frame, text="Anchor IP:").pack(side=tk.LEFT)
+        self.ip_entry = ttk.Entry(conn_frame, width=15)
+        self.ip_entry.insert(0, "192.168.1.X") # 提示用户输入局域网IP
+        self.ip_entry.pack(side=tk.LEFT, padx=5)
         
-        ttk.Separator(control_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self.connect_anchor)
+        self.connect_btn.pack(side=tk.LEFT, padx=5)
         
-        ttk.Label(control_frame, text="Calibration Offset (m):").pack(anchor=tk.W) # EN
-        self.offset_var = tk.DoubleVar(value=0.0)
-        ttk.Entry(control_frame, textvariable=self.offset_var).pack(fill=tk.X)
+        # 控制区域
+        ctrl_frame = ttk.Labelframe(frame, text="Measurement", padding="10")
+        ctrl_frame.pack(fill=tk.X, pady=5)
         
-        self.measure_btn = ttk.Button(control_frame, text="Single Measure", command=self.measure_once, state=tk.DISABLED) # EN
-        self.measure_btn.pack(fill=tk.X, pady=5)
+        self.measure_btn = ttk.Button(ctrl_frame, text="Single Measure", command=self.measure_once, state=tk.DISABLED)
+        self.measure_btn.pack(side=tk.LEFT, padx=5)
         
-        self.loop_btn = ttk.Button(control_frame, text="Continuous Measure (Loop)", command=self.toggle_loop, state=tk.DISABLED) # EN
-        self.loop_btn.pack(fill=tk.X, pady=5)
+        self.loop_btn = ttk.Button(ctrl_frame, text="Loop Measure", command=self.start_loop, state=tk.DISABLED)
+        self.loop_btn.pack(side=tk.LEFT, padx=5)
         
-        ttk.Separator(control_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_loop, state=tk.DISABLED)
+        self.stop_btn.pack(side=tk.LEFT, padx=5)
         
-        self.result_label = ttk.Label(control_frame, text="Distance: -- m", font=("Arial", 16, "bold")) # EN
+        # 结果显示
+        self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 20, "bold"))
         self.result_label.pack(pady=20)
         
-        self.log_text = tk.Text(control_frame, height=10, width=30)
-        self.log_text.pack(fill=tk.BOTH, expand=True)
-        
-        plot_frame = ttk.Frame(self.root)
-        plot_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
-        
-        self.fig, (self.ax1, self.ax2) = plt.subplots(2, 1, figsize=(5, 4))
-        self.fig.tight_layout(pad=3.0)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=plot_frame)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        
+        self.log_text = tk.Text(frame, height=8)
+        self.log_text.pack(fill=tk.X)
+
     def log(self, msg):
         self.log_text.insert(tk.END, msg + "\n")
         self.log_text.see(tk.END)
@@ -76,84 +76,91 @@ class TargetApp:
         ip = self.ip_entry.get()
         try:
             self.comm.connect(ip)
-            self.log(f"Connected to {ip}") # EN
+            self.log(f"Connected to {ip}")
             self.measure_btn.config(state=tk.NORMAL)
             self.loop_btn.config(state=tk.NORMAL)
             self.connect_btn.config(state=tk.DISABLED)
         except Exception as e:
-            self.log(f"Connection failed: {e}") # EN
+            self.log(f"Connection Failed: {e}\nCheck Firewall & IP!")
 
     def measure_once(self):
-        threading.Thread(target=self._do_measure, daemon=True).start()
+        self.log("Waiting for Anchor signal...")
+        threading.Thread(target=self._run_measurement_cycle, args=(False,), daemon=True).start()
 
-    def toggle_loop(self):
-        if not self.is_measuring:
-            self.is_measuring = True
-            self.loop_btn.config(text="Stop Measuring") # EN
-            threading.Thread(target=self._loop_measure, daemon=True).start()
-        else:
-            self.is_measuring = False
-            self.loop_btn.config(text="Continuous Measure (Loop)") # EN
+    def start_loop(self):
+        self.is_looping = True
+        self.stop_event.clear()
+        self.loop_btn.config(state=tk.DISABLED)
+        self.stop_btn.config(state=tk.NORMAL)
+        self.measure_btn.config(state=tk.DISABLED)
+        threading.Thread(target=self._loop_worker, daemon=True).start()
 
-    def _loop_measure(self):
-        while self.is_measuring:
-            self._do_measure()
-            time.sleep(0.1)
+    def stop_loop(self):
+        self.is_looping = False
+        self.stop_event.set()
+        self.log("Stopping loop...")
 
-    def _do_measure(self):
+    def _loop_worker(self):
+        while self.is_looping and not self.stop_event.is_set():
+            success = self._run_measurement_cycle(is_loop=True)
+            if not success and self.is_looping:
+                # 如果失败（例如超时），稍微等待再试
+                time.sleep(0.5)
+        
+        # 恢复按钮状态
+        self.root.after(0, lambda: self.loop_btn.config(state=tk.NORMAL))
+        self.root.after(0, lambda: self.stop_btn.config(state=tk.DISABLED))
+        self.root.after(0, lambda: self.measure_btn.config(state=tk.NORMAL))
+
+    def _run_measurement_cycle(self, is_loop):
+        """执行一次完整的测量周期：等待SYNC -> 录音 -> 计算"""
         try:
-            # 1. Send Command
-            self.comm.send_command("MEASURE")
+            # 1. 等待 Anchor 的 SYNC 信号
+            # 如果是单次测量，超时时间设短一点以便反馈用户
+            # 如果是循环测量，超时时间设长一点容错
+            timeout = 3.0 if not is_loop else 5.0
             
-            # 2. Record/Play immediately
+            if not self.comm.wait_for_sync(timeout):
+                if not is_loop:
+                    self.log("Error: Anchor not started (Timeout)")
+                return False
+
+            # 2. 收到 SYNC，立即录音并播放 Chirp A
             recording = sd.playrec(self.play_buffer, samplerate=config.SAMPLE_RATE, channels=1, blocking=True)
             recording = recording.flatten()
             
-            # 3. Receive Data from Anchor
-            response = self.comm.recv_response()
+            # 3. 接收 Anchor 的计算结果
+            res = self.comm.recv_result()
+            if not res or res.get("val", -1) < 0:
+                self.log("Anchor failed to measure")
+                return False
             
-            if not response or response["status"] == "error":
-                msg = response['msg'] if response else "No response"
-                self.log(f"Anchor Error: {msg}") # EN
-                return
-
-            delta_t_anchor = response["delta_t"]
+            delta_anchor = res["val"]
             
-            # 4. Analyze Local Signal
-            peaks_time = dsp_utils.find_peaks_time(recording, self.chirp, config.SAMPLE_RATE)
+            # 4. 本地计算
+            t_tx_own = dsp_utils.find_first_peak_time(recording, self.chirp_own)
+            t_rx_anchor = dsp_utils.find_first_peak_time(recording, self.chirp_anchor)
             
-            if len(peaks_time) < 2:
-                self.log("Not enough local peaks detected") # EN
-                self.root.after(0, lambda: self._update_plot(recording))
-                return
+            if t_tx_own is None or t_rx_anchor is None:
+                self.log("Local signal detection failed")
+                return False
                 
-            delta_t_target = peaks_time[1] - peaks_time[0]
+            # Delta Target = (Tx_Own - Rx_Anchor)
+            # 这是 Target 听到 Anchor 后，过了多久才发出自己的声音
+            delta_target = t_tx_own - t_rx_anchor
             
-            # 5. Calculate Distance
-            dist = dsp_utils.calculate_distance(delta_t_target, delta_t_anchor, self.offset_var.get())
+            dist = dsp_utils.calculate_distance(delta_target, delta_anchor)
             
-            # 6. Update UI
-            self.root.after(0, lambda: self.result_label.config(text=f"Distance: {dist:.3f} m")) # EN
-            self.root.after(0, lambda: self.log(f"Dt_A: {delta_t_target:.4f}, Dt_B: {delta_t_anchor:.4f}"))
-            self.root.after(0, lambda: self._update_plot(recording))
+            # 结果展示
+            msg = f"DA:{delta_anchor:.4f} DT:{delta_target:.4f} -> {dist:.3f}m"
+            self.log(msg)
+            self.root.after(0, lambda: self.result_label.config(text=f"Distance: {dist:.3f} m"))
+            
+            return True
             
         except Exception as e:
-            self.log(f"Measurement Exception: {e}") # EN
-            self.is_measuring = False
-            self.root.after(0, lambda: self.loop_btn.config(text="Continuous Measure (Loop)")) # EN
-
-    def _update_plot(self, audio_data):
-        self.ax1.clear()
-        self.ax2.clear()
-        time_axis = np.linspace(0, len(audio_data)/config.SAMPLE_RATE, len(audio_data))
-        self.ax1.plot(time_axis, audio_data)
-        self.ax1.set_title("Recorded Audio Waveform") # EN
-        
-        corr = np.abs(np.correlate(audio_data, self.chirp, mode='full'))
-        self.ax2.plot(corr)
-        self.ax2.set_title("Cross-Correlation") # EN
-        
-        self.canvas.draw()
+            self.log(f"Error: {e}")
+            return False
 
 if __name__ == "__main__":
     root = tk.Tk()

@@ -4,86 +4,86 @@ import json
 import config
 
 class AnchorComms:
-    """锚节点通信类：作为服务端"""
     def __init__(self):
-        self.server_socket = None
+        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.conn = None
         self.addr = None
 
     def start_server(self):
-        """启动监听"""
-        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        # 允许端口复用，防止重启程序时报错 "Address already in use"
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server_socket.bind(('0.0.0.0', config.PORT))
         self.server_socket.listen(1)
+        # 设置超时，这样 accept 不会永远卡住，允许主循环检查其他状态
+        self.server_socket.settimeout(1.0) 
 
     def wait_for_client(self):
-        """阻塞等待客户端连接"""
-        if not self.server_socket:
-            raise Exception("Server not started")
-        self.conn, self.addr = self.server_socket.accept()
-        return self.addr
-
-    def recv_command(self):
-        """接收指令"""
-        if not self.conn:
-            return None
         try:
-            data = self.conn.recv(config.BUFFER_SIZE)
-            if not data:
-                return None
-            return data.decode().strip()
-        except Exception:
+            self.conn, self.addr = self.server_socket.accept()
+            self.conn.settimeout(None) # 连接建立后，恢复阻塞模式或按需设置
+            return self.addr
+        except socket.timeout:
+            return None
+        except Exception as e:
+            print(f"Accept error: {e}")
             return None
 
-    def send_result(self, data_dict):
-        """发送结果 (JSON格式)"""
+    def send_sync(self):
+        """发送同步信号，告诉 Target 开始录音"""
         if self.conn:
             try:
-                json_str = json.dumps(data_dict)
-                self.conn.sendall(json_str.encode())
-            except Exception as e:
-                print(f"Send error: {e}")
+                self.conn.sendall("SYNC\n".encode())
+                return True
+            except:
+                self.conn = None
+                return False
+        return False
+
+    def send_result(self, delta_t):
+        if self.conn:
+            try:
+                msg = json.dumps({"type": "RESULT", "val": delta_t}) + "\n"
+                self.conn.sendall(msg.encode())
+            except:
+                pass
 
     def close(self):
-        """关闭连接"""
-        if self.conn:
-            self.conn.close()
-            self.conn = None
-        if self.server_socket:
-            self.server_socket.close()
-            self.server_socket = None
-
+        if self.conn: self.conn.close()
+        self.server_socket.close()
 
 class TargetComms:
-    """目标设备通信类：作为客户端"""
     def __init__(self):
-        self.client_socket = None
-
-    def connect(self, ip):
-        """连接到锚节点"""
         self.client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.client_socket.settimeout(5) # 设置连接超时
+        self.client_socket.settimeout(5.0) # 连接超时设置
+        
+    def connect(self, ip):
         self.client_socket.connect((ip, config.PORT))
-        self.client_socket.settimeout(None) # 连接后恢复阻塞模式或按需设置
 
-    def send_command(self, cmd_str):
-        """发送指令"""
-        if self.client_socket:
-            self.client_socket.sendall(cmd_str.encode())
+    def wait_for_sync(self, timeout=None):
+        """等待 Anchor 的 SYNC 信号"""
+        self.client_socket.settimeout(timeout)
+        try:
+            # 简单读取，实际生产环境建议使用 buffer 累积处理
+            data = self.client_socket.recv(1024).decode().strip()
+            if "SYNC" in data:
+                return True
+            return False
+        except socket.timeout:
+            return False
+        except:
+            return False
 
-    def recv_response(self):
-        """接收响应 (JSON格式)"""
-        if self.client_socket:
-            data = self.client_socket.recv(config.BUFFER_SIZE)
-            if not data:
-                return None
-            return json.loads(data.decode())
-        return None
-
+    def recv_result(self):
+        try:
+            self.client_socket.settimeout(5.0)
+            data = self.client_socket.recv(4096).decode().strip()
+            # 处理可能粘包的情况，取最后一条 JSON
+            lines = data.split('\n')
+            for line in lines:
+                if "RESULT" in line:
+                    return json.loads(line)
+            return None
+        except:
+            return None
+            
     def close(self):
-        """关闭连接"""
-        if self.client_socket:
-            self.client_socket.close()
-            self.client_socket = None
+        self.client_socket.close()
