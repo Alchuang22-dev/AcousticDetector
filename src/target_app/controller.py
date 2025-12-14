@@ -6,6 +6,7 @@ from typing import List
 from PySide6 import QtCore
 import socket
 import time
+import numpy as np
 
 from core.config import AudioConfig, ProbeConfig, ScenarioConfig
 from core.processing_pipeline import ProcessingPipeline
@@ -42,7 +43,7 @@ class TargetController:
         self.update_local_ips()
 
     def start(self) -> None:
-        self.messaging.on_message = self.on_message
+        self.messaging.on_message = self._handle_message_threadsafe
         self.start_messaging(self.messaging.host, self.messaging.port)
         # Schedule next cycle_id increment
         self.session_state.current_cycle_id = 0
@@ -63,7 +64,8 @@ class TargetController:
             dist = payload.get("distance_m")
             quality = payload.get("quality", 0.0)
             if dist is not None:
-                self.ui.update_distance_display(dist, quality)
+                if quality >= 0.5:
+                    self.ui.update_distance_display(dist, quality)
         elif msg_type == "detection_report":
             # Target may ignore for now or future fusion; placeholder
             pass
@@ -73,7 +75,12 @@ class TargetController:
             emit_after_ms = data.get("emit_after_ms", 10)
             QtCore.QTimer.singleShot(int(emit_after_ms), self.run_single_measurement)
 
+    def _handle_message_threadsafe(self, data: dict) -> None:
+        QtCore.QTimer.singleShot(0, lambda d=data: self.on_message(d))
+
     def run_single_measurement(self) -> None:
+        if not self.messaging.is_connected():
+            return
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
         if bw:
@@ -82,9 +89,11 @@ class TargetController:
                 f"Expect carrier: {self.pipeline.beacon_cfg.carrier_freq} Hz\n"
                 f"Samples: {len(bw.samples)} | Duration: {bw.duration_s:.3f}s"
             )
+            self._update_waveform_images(tx_samples=bw.samples, tx_sr=bw.sample_rate, rx_samples=None, rx_sr=None)
         result = self.pipeline.run_single_ranging_cycle_target()
         if result:
-            self.messaging.send_ranging_result(result)
+            if result.quality >= 0.5:
+                self.messaging.send_ranging_result(result)
         self.send_local_detection_report()
         rec = self.pipeline.last_recording
         if rec:
@@ -93,6 +102,7 @@ class TargetController:
                 f"Sample rate: {rec.sample_rate}\n"
                 f"Role: {rec.device_role}"
             )
+            self._update_waveform_images(tx_samples=None, tx_sr=None, rx_samples=rec.samples, rx_sr=rec.sample_rate)
 
     def start_measurement_loop(self) -> None:
         # Use same refresh rate as anchor UI default (20 Hz)
@@ -139,6 +149,42 @@ class TargetController:
             except ValueError:
                 return None
         return None
+
+    def _render_waveform_pixmap(self, samples: np.ndarray, sample_rate: int, title: str):
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt  # type: ignore
+            from io import BytesIO
+            from PySide6.QtGui import QPixmap
+        except Exception:
+            return None
+        if samples is None or len(samples) == 0:
+            return None
+        fig, ax = plt.subplots(figsize=(3, 1.5))
+        n = min(len(samples), sample_rate // 10)  # show first 0.1s
+        ax.plot(samples[:n])
+        ax.set_title(title)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        fig.tight_layout()
+        buf = BytesIO()
+        fig.savefig(buf, format="png")
+        plt.close(fig)
+        buf.seek(0)
+        pix = QPixmap()
+        pix.loadFromData(buf.read(), "PNG")
+        return pix
+
+    def _update_waveform_images(self, tx_samples, tx_sr, rx_samples, rx_sr) -> None:
+        if tx_samples is not None and tx_sr is not None:
+            pix = self._render_waveform_pixmap(tx_samples, tx_sr, "TX")
+            if pix:
+                self.ui.update_tx_waveform(pix)
+        if rx_samples is not None and rx_sr is not None:
+            pix = self._render_waveform_pixmap(rx_samples, rx_sr, "RX")
+            if pix:
+                self.ui.update_rx_waveform(pix)
 
     def send_local_detection_report(self) -> None:
         det = self.pipeline.last_detection

@@ -1,7 +1,7 @@
 # target_app/ui_main.py
 from __future__ import annotations
 
-from PySide6 import QtWidgets
+from PySide6 import QtWidgets, QtCore
 
 
 class TargetMainWindow(QtWidgets.QMainWindow):
@@ -69,8 +69,20 @@ class TargetMainWindow(QtWidgets.QMainWindow):
         self.text_rx = QtWidgets.QTextEdit()
         self.text_rx.setReadOnly(True)
         self.text_rx.setPlaceholderText("Received signal summary / preview")
+        wave_layout = QtWidgets.QVBoxLayout()
+        self.label_tx_wave = QtWidgets.QLabel()
+        self.label_rx_wave = QtWidgets.QLabel()
+        self.label_tx_wave.setMinimumHeight(120)
+        self.label_rx_wave.setMinimumHeight(120)
+        self.label_tx_wave.setStyleSheet("border: 1px solid #ccc;")
+        self.label_rx_wave.setStyleSheet("border: 1px solid #ccc;")
+        wave_layout.addWidget(QtWidgets.QLabel("TX Waveform"))
+        wave_layout.addWidget(self.label_tx_wave)
+        wave_layout.addWidget(QtWidgets.QLabel("RX Waveform"))
+        wave_layout.addWidget(self.label_rx_wave)
         debug_layout.addWidget(self.text_tx)
         debug_layout.addWidget(self.text_rx)
+        debug_layout.addLayout(wave_layout)
 
         # History
         hist_group = QtWidgets.QGroupBox("History")
@@ -123,6 +135,14 @@ class TargetMainWindow(QtWidgets.QMainWindow):
 
     def update_rx_info(self, text: str) -> None:
         self.text_rx.setPlainText(text)
+
+    def update_tx_waveform(self, pixmap) -> None:
+        if pixmap:
+            self.label_tx_wave.setPixmap(pixmap.scaled(self.label_tx_wave.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+
+    def update_rx_waveform(self, pixmap) -> None:
+        if pixmap:
+            self.label_rx_wave.setPixmap(pixmap.scaled(self.label_rx_wave.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
 
     # === Slots === #
     def _on_start_clicked(self) -> None:

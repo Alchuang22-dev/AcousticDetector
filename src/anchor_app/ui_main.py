@@ -1,7 +1,7 @@
 # anchor_app/ui_main.py
 from __future__ import annotations
 
-from PySide6 import QtWidgets
+from PySide6 import QtWidgets, QtCore
 
 
 class AnchorMainWindow(QtWidgets.QMainWindow):
@@ -94,8 +94,20 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.text_rx = QtWidgets.QTextEdit()
         self.text_rx.setReadOnly(True)
         self.text_rx.setPlaceholderText("Received signal summary / preview")
+        wave_layout = QtWidgets.QVBoxLayout()
+        self.label_tx_wave = QtWidgets.QLabel()
+        self.label_rx_wave = QtWidgets.QLabel()
+        self.label_tx_wave.setMinimumHeight(120)
+        self.label_rx_wave.setMinimumHeight(120)
+        self.label_tx_wave.setStyleSheet("border: 1px solid #ccc;")
+        self.label_rx_wave.setStyleSheet("border: 1px solid #ccc;")
+        wave_layout.addWidget(QtWidgets.QLabel("TX Waveform"))
+        wave_layout.addWidget(self.label_tx_wave)
+        wave_layout.addWidget(QtWidgets.QLabel("RX Waveform"))
+        wave_layout.addWidget(self.label_rx_wave)
         debug_layout.addWidget(self.text_tx)
         debug_layout.addWidget(self.text_rx)
+        debug_layout.addLayout(wave_layout)
 
         # History
         hist_group = QtWidgets.QGroupBox("History")
@@ -141,26 +153,40 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.label_displacement.setText(f"Displacement: {displacement_m:.2f} m")
 
     def add_history_item(self, distance_m: float, quality: float) -> None:
-        self.list_history.addItem(f"{len(self.list_history)+1:03d}: {distance_m:.3f} m | q={quality:.2f}")
+        self.list_history.addItem(f"{self.list_history.count()+1:03d}: {distance_m:.3f} m | q={quality:.2f}")
         self.list_history.scrollToBottom()
 
     def set_connection_status(self, text: str) -> None:
         self.label_conn.setText(f"Status: {text}")
+        self._update_window_title_with_ip()
 
     def set_local_ips(self, ips: list[str], port: int) -> None:
         if ips:
             self.label_ips.setText("Local IPs: " + ", ".join(f"{ip}:{port}" for ip in ips))
         else:
             self.label_ips.setText("Local IPs: --")
+        self._update_window_title_with_ip()
 
     def set_cycle_status(self, cycle_id: int, state: str) -> None:
         self.label_cycle.setText(f"Cycle: {cycle_id} | state: {state}")
+
+    def _update_window_title_with_ip(self) -> None:
+        ip_text = self.label_ips.text().replace("Local IPs:", "").strip()
+        self.setWindowTitle(f"Anchor Acoustic Ranging [{ip_text}]")
 
     def update_tx_info(self, text: str) -> None:
         self.text_tx.setPlainText(text)
 
     def update_rx_info(self, text: str) -> None:
         self.text_rx.setPlainText(text)
+
+    def update_tx_waveform(self, pixmap) -> None:
+        if pixmap:
+            self.label_tx_wave.setPixmap(pixmap.scaled(self.label_tx_wave.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+
+    def update_rx_waveform(self, pixmap) -> None:
+        if pixmap:
+            self.label_rx_wave.setPixmap(pixmap.scaled(self.label_rx_wave.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
 
     def populate_algorithms(self, names: list[str]) -> None:
         self.combo_algo.clear()

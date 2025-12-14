@@ -52,9 +52,10 @@ class AnchorController:
 
     # === Lifecycle === #
     def start(self) -> None:
-        self.messaging.on_message = self.on_message
+        self.messaging.on_message = self._handle_message_threadsafe
         self.start_messaging("0.0.0.0", self.messaging.port)
         self.update_local_ips()
+        self._connected_ip = None
 
     def start_messaging(self, host: str, port: int) -> None:
         self.messaging.host = host
@@ -66,6 +67,9 @@ class AnchorController:
         self.send_cycle_schedule()
 
     # === Messaging callbacks === #
+    def _handle_message_threadsafe(self, data: dict) -> None:
+        QtCore.QTimer.singleShot(0, lambda d=data: self.on_message(d))
+
     def on_message(self, data: dict) -> None:
         msg_type = data.get("type")
         if msg_type == "ranging_result":
@@ -73,14 +77,17 @@ class AnchorController:
             dist = payload.get("distance_m")
             quality = payload.get("quality", 0.0)
             if dist is not None:
-                self.ui.update_distance_display(dist, quality)
-                self.ui.add_history_item(dist, quality)
+                if quality >= 0.5:
+                    self.ui.update_distance_display(dist, quality)
+                    self.ui.add_history_item(dist, quality)
         elif msg_type == "detection_report":
             payload = data.get("payload", {})
             self.handle_remote_detection(payload)
 
     # === Measurement === #
     def run_single_measurement(self) -> None:
+        if not self.messaging.is_connected():
+            return
         self.session_state.mark_failed_if_overdue(time.monotonic())
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
@@ -91,6 +98,7 @@ class AnchorController:
                 f"Sample rate: {bw.sample_rate} | Carrier: {self.pipeline.beacon_cfg.carrier_freq} Hz\n"
                 f"Amplitude: {self.pipeline.beacon_cfg.amplitude}"
             )
+            self._update_waveform_images(tx_samples=bw.samples, tx_sr=bw.sample_rate, rx_samples=None, rx_sr=None)
         result = self.pipeline.run_single_ranging_cycle_anchor()
         if result:
             self.history.append(result)
@@ -98,7 +106,8 @@ class AnchorController:
             if len(self.history) >= 2:
                 disp = self.history[-1].distance_m - self.history[-2].distance_m
                 self.ui.update_displacement_display(disp)
-            self.messaging.send_ranging_result(result)
+            if result.quality >= 0.5:
+                self.messaging.send_ranging_result(result)
         rec = self.pipeline.last_recording
         if rec:
             self.ui.update_rx_info(
@@ -106,6 +115,7 @@ class AnchorController:
                 f"Sample rate: {rec.sample_rate}\n"
                 f"Role: {rec.device_role}"
             )
+            self._update_waveform_images(tx_samples=None, tx_sr=None, rx_samples=rec.samples, rx_sr=rec.sample_rate)
 
         # Send detection report for fusion
         self.send_local_detection_report()
@@ -134,6 +144,7 @@ class AnchorController:
                 f"Sample rate: {rec.sample_rate}\n"
                 f"Role: {rec.device_role}"
             )
+            self._update_waveform_images(tx_samples=None, tx_sr=None, rx_samples=rec.samples, rx_sr=rec.sample_rate)
         self.send_local_detection_report()
 
     def on_new_result(self, result: RangingResult) -> None:
@@ -309,3 +320,39 @@ class AnchorController:
             except ValueError:
                 return None
         return None
+
+    def _render_waveform_pixmap(self, samples: np.ndarray, sample_rate: int, title: str):
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt  # type: ignore
+            from io import BytesIO
+            from PySide6.QtGui import QPixmap
+        except Exception:
+            return None
+        if samples is None or len(samples) == 0:
+            return None
+        fig, ax = plt.subplots(figsize=(3, 1.5))
+        n = min(len(samples), sample_rate // 10)  # show first 0.1s
+        ax.plot(samples[:n])
+        ax.set_title(title)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        fig.tight_layout()
+        buf = BytesIO()
+        fig.savefig(buf, format="png")
+        plt.close(fig)
+        buf.seek(0)
+        pix = QPixmap()
+        pix.loadFromData(buf.read(), "PNG")
+        return pix
+
+    def _update_waveform_images(self, tx_samples, tx_sr, rx_samples, rx_sr) -> None:
+        if tx_samples is not None and tx_sr is not None:
+            pix = self._render_waveform_pixmap(tx_samples, tx_sr, "TX")
+            if pix:
+                self.ui.update_tx_waveform(pix)
+        if rx_samples is not None and rx_sr is not None:
+            pix = self._render_waveform_pixmap(rx_samples, rx_sr, "RX")
+            if pix:
+                self.ui.update_rx_waveform(pix)
