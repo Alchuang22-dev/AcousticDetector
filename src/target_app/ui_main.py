@@ -21,7 +21,21 @@ class TargetMainWindow(QtWidgets.QMainWindow):
         """
         初始化界面。
         """
-        ...
+        self.setWindowTitle("Target Acoustic Ranging")
+        central = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(central)
+        self.btn_start = QtWidgets.QPushButton("开始测距")
+        self.btn_stop = QtWidgets.QPushButton("结束测距")
+        self.label_distance = QtWidgets.QLabel("距离: -- m")
+        self.label_quality = QtWidgets.QLabel("质量: --")
+        layout.addWidget(self.btn_start)
+        layout.addWidget(self.btn_stop)
+        layout.addWidget(self.label_distance)
+        layout.addWidget(self.label_quality)
+        layout.addStretch()
+        self.setCentralWidget(central)
+        self.btn_start.clicked.connect(self._on_start_clicked)
+        self.btn_stop.clicked.connect(self._on_stop_clicked)
 
     def set_controller(self, controller) -> None:
         self.controller = controller
@@ -30,4 +44,14 @@ class TargetMainWindow(QtWidgets.QMainWindow):
         """
         更新测距结果显示。
         """
-        ...
+        self.label_distance.setText(f"距离: {distance_m:.2f} m")
+        self.label_quality.setText(f"质量: {quality:.2f}")
+
+    def _on_start_clicked(self) -> None:
+        if self.controller:
+            # 目标设备可选择主动运行一次，或等待锚调度；此处先做本地一次
+            self.controller.pipeline.run_single_ranging_cycle_target()
+
+    def _on_stop_clicked(self) -> None:
+        # 预留：停止持续测距
+        pass

@@ -48,6 +48,13 @@ class CodeDetector:
         candidate_indices = candidate_indices[np.argsort(corr_abs[candidate_indices])[::-1]]
         candidate_indices = candidate_indices[: self.cfg.max_candidates]
 
+        # 只保留非负滞后（录音起点之后）的候选
+        lags = inp.corr_result.lag_samples[candidate_indices]
+        non_negative_mask = lags >= 0
+        candidate_indices = candidate_indices[non_negative_mask]
+        if candidate_indices.size == 0:
+            return []
+
         candidates: List[DetectionCandidate] = []
         for idx in candidate_indices:
             lag = int(inp.corr_result.lag_samples[idx])

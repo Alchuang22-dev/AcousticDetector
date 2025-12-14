@@ -30,13 +30,21 @@ class TargetController:
         """
         启动通信等。
         """
-        ...
+        self.messaging.on_message = self.on_message
+        self.messaging.start()
 
     def on_message(self, data: dict) -> None:
         """
         处理来自锚节点的消息。
         """
-        ...
+        # 预留：处理调度/同步消息。此处仅回显测距结果。
+        msg_type = data.get("type")
+        if msg_type == "ranging_result":
+            payload = data.get("payload", {})
+            dist = payload.get("distance_m")
+            quality = payload.get("quality", 0.0)
+            if dist is not None:
+                self.ui.update_distance_display(dist, quality)
 
     def on_new_result(self, result: RangingResult) -> None:
         """

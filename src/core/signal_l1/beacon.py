@@ -9,6 +9,49 @@ from core.config import BeaconConfig
 from core.models import BeaconSymbolSequence, BeaconWaveform
 
 
+def _generate_m_sequence(length: int, seed: int) -> np.ndarray:
+    """
+    Simple LFSR-based m-sequence generator for common lengths (2^m - 1).
+    Falls back to a seeded PN if length is not supported.
+    """
+    length_to_taps: dict[int, Tuple[int, ...]] = {
+        31: (5, 2),
+        63: (6, 1),
+        127: (7, 1),
+        255: (8, 6, 5, 4),
+        511: (9, 5),
+        1023: (10, 3),
+    }
+    taps = length_to_taps.get(length)
+    if taps is None or length <= 0:
+        rng = np.random.default_rng(seed)
+        return (rng.integers(0, 2, size=length) * 2 - 1).astype(np.float32)
+
+    m = int(np.log2(length + 1))
+    mask = (1 << m) - 1
+    state = (seed & mask) or 1
+    seq = []
+    for _ in range(length):
+        bit = state & 0x1
+        seq.append(bit * 2 - 1)
+        feedback = 0
+        for t in taps:
+            feedback ^= (state >> (t - 1)) & 0x1
+        state = (state >> 1) | (feedback << (m - 1))
+    return np.array(seq, dtype=np.float32)
+
+
+def _generate_gold_code(length: int, seed: int) -> np.ndarray:
+    """
+    Very small Gold code construction: XOR/ sign of two different m-sequences.
+    """
+    seq_a = _generate_m_sequence(length, seed)
+    seq_b = _generate_m_sequence(length, seed + 17)
+    gold = np.sign(seq_a * seq_b)
+    gold[gold == 0] = 1
+    return gold.astype(np.float32)
+
+
 @dataclass
 class BeaconDesign:
     """
@@ -31,7 +74,11 @@ class BeaconDesign:
         """
         生成主体编码符号（PN码 / M序列 /Gold码等）。
         """
-        rng = np.random.default_rng(self.cfg.beacon_id + 100)
+        if self.cfg.code_type == "m_sequence":
+            return _generate_m_sequence(self.cfg.code_length, self.cfg.beacon_id + 100)
+        if self.cfg.code_type == "gold":
+            return _generate_gold_code(self.cfg.code_length, self.cfg.beacon_id + 100)
+        rng = np.random.default_rng(self.cfg.beacon_id + 123)
         symbols = rng.integers(0, 2, size=self.cfg.code_length) * 2 - 1
         return symbols.astype(np.float32)
 

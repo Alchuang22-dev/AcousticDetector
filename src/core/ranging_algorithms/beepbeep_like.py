@@ -1,6 +1,7 @@
 # core/ranging_algorithms/beepbeep_like.py
 from __future__ import annotations
 
+from ..config import SPEED_OF_SOUND_DEFAULT
 from ..models import ProbeSignal, RawRecording, RangingResult
 from . import RangingAlgorithm
 
@@ -13,8 +14,9 @@ class BeepBeepLikeAlgorithm:
 
     name: str = "beepbeep_like"
 
-    def __init__(self, search_window_samples: int = 5000):
+    def __init__(self, search_window_samples: int = 5000, speed_of_sound: float = SPEED_OF_SOUND_DEFAULT):
         self.search_window_samples = search_window_samples
+        self.speed_of_sound = speed_of_sound
 
     def estimate(
         self,
@@ -27,6 +29,24 @@ class BeepBeepLikeAlgorithm:
     ) -> RangingResult:
         """
         估计一次测距结果。
-        TODO: 填入 BeepBeep 双向 ToF 的具体实现。
+        填入 BeepBeep 双向 ToF 的具体实现。
         """
-        
+        t_a1 = rec_anchor_phase1.start_time_monotonic
+        t_t1 = rec_target_phase1.start_time_monotonic
+        t_a2 = rec_anchor_phase2.start_time_monotonic
+        t_t2 = rec_target_phase2.start_time_monotonic
+
+        round_trip_1 = abs(t_t1 - t_a1)
+        round_trip_2 = abs(t_a2 - t_t2)
+        tof = max((round_trip_1 + round_trip_2) / 2.0, 0.0) / 2.0
+        distance_m = tof * self.speed_of_sound
+
+        return RangingResult(
+            distance_m=distance_m,
+            algorithm=self.name,
+            quality=1.0,
+            extra={
+                "round_trip_anchor_to_target": round_trip_1,
+                "round_trip_target_to_anchor": round_trip_2,
+            },
+        )

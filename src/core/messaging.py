@@ -19,14 +19,43 @@ class MessagingClient:
         self.port = port
         self.sock = None
         self.on_message: Optional[Callable[[dict], None]] = None
+        self._running = False
+        self._conn = None
 
     def start(self) -> None:
         """启动通信（监听或连接）。"""
-        ...
+        import socket
+        import threading
+
+        self._running = True
+        if self.is_server:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((self.host, self.port))
+            srv.listen(1)
+            self.sock = srv
+
+            def accept_loop():
+                conn, _ = srv.accept()
+                self._conn = conn
+                self._receive_from_socket(conn)
+
+            threading.Thread(target=accept_loop, daemon=True).start()
+        else:
+            cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            cli.connect((self.host, self.port))
+            self.sock = cli
+            self._conn = cli
+            threading.Thread(target=self._receive_from_socket, args=(cli,), daemon=True).start()
 
     def send_json(self, data: dict) -> None:
         """发送一条 JSON 消息。"""
-        ...
+        import json
+        if not self.sock and not self._conn:
+            raise RuntimeError("MessagingClient not started")
+        payload = json.dumps(data).encode("utf-8") + b"\n"
+        target = self._conn if self._conn is not None else self.sock
+        target.sendall(payload)
 
     def send_ranging_result(self, result: RangingResult) -> None:
         """发送测距结果的帮助方法。"""
@@ -38,4 +67,29 @@ class MessagingClient:
         阻塞读取循环，可在单独线程中调用。
         收到消息时触发 self.on_message 回调。
         """
-        ...
+        if self.is_server and self._conn is None:
+            return
+        sock = self._conn if self._conn is not None else self.sock
+        if sock is None:
+            return
+        self._receive_from_socket(sock)
+
+    # === 内部辅助 === #
+    def _receive_from_socket(self, sock) -> None:
+        import json
+        buffer = b""
+        while self._running:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buffer += chunk
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line.decode("utf-8"))
+                    if self.on_message:
+                        self.on_message(data)
+                except json.JSONDecodeError:
+                    continue

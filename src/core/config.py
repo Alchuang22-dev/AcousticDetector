@@ -88,6 +88,23 @@ class GlobalConfig:
 
 def load_config_from_yaml(path: str) -> GlobalConfig:
     """
-    TODO: load GlobalConfig from YAML file.
+    load GlobalConfig from YAML file.
     """
-    ...
+    import yaml
+
+    with open(path, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+
+    def build(cls, key: str):
+        cfg_dict = data.get(key, {})
+        return cls(**cfg_dict) if isinstance(cfg_dict, dict) else cls()
+
+    return GlobalConfig(
+        audio=build(AudioConfig, "audio"),
+        probe=build(ProbeConfig, "probe"),
+        beacon=build(BeaconConfig, "beacon"),
+        detection=build(DetectionConfig, "detection"),
+        quality=build(QualityConfig, "quality"),
+        scenario=build(ScenarioConfig, "scenario"),
+        speed_of_sound=float(data.get("speed_of_sound", SPEED_OF_SOUND_DEFAULT)),
+    )

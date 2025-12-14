@@ -12,6 +12,7 @@ from .config import (
     DetectionConfig,
     QualityConfig,
     ScenarioConfig,
+    SPEED_OF_SOUND_DEFAULT,
 )
 from .audio_io import AudioIO
 from .models import (
@@ -68,6 +69,7 @@ class ProcessingPipeline:
         self.quality_cfg = quality_cfg or QualityConfig()
         self.scenario_cfg = scenario_cfg or ScenarioConfig()
         self.probe_cfg = probe_cfg or ProbeConfig()
+        self.speed_of_sound = SPEED_OF_SOUND_DEFAULT
 
         # I/O
         self.audio = AudioIO(self.audio_cfg)
@@ -158,7 +160,58 @@ class ProcessingPipeline:
           - 调用测距算法（需要 anchor/target 两端的时序信息）
           - 质量评估 / 校准修正
         """
-        ...
+        detection_result: DetectionResult | None = None
+
+        if self.beacon_waveform is None:
+            self.init_beacon()
+        if self.beacon_waveform is None:
+            return None, None
+
+        # 1) matched filter / correlation
+        template = self.matched_filter.build_template(self.beacon_waveform)
+        corr_result = self.matched_filter.apply(recording.samples, template)
+
+        # 2) code detection（多候选）
+        det_input = CodeDetectionInput(
+            corr_result=corr_result,
+            detection_cfg=self.detection_cfg,
+            beacon_id=self.beacon_cfg.beacon_id,
+        )
+        candidates = self.code_detector.detect_candidates(det_input)
+        detection_result = self.code_detector.build_detection_result(det_input, candidates)
+
+        # 3) multipath 及 onset
+        mp = self.multipath_handler.analyze(detection_result)
+        detection_result.meta["multipath"] = {
+            "direct_path": mp.direct_path,
+            "reflected_count": len(mp.reflected_paths),
+        }
+        onset = self.onset_detector.estimate_onset(detection_result, recording.sample_rate)
+
+        # 4) 质量评估
+        quality_metrics = self.quality_assessor.evaluate_detection(detection_result)
+        detection_result.quality_score = float(quality_metrics.peak_ratio or 0.0)
+
+        # 5) 简单 ToF 距离估计（单向）
+        ranging_result: RangingResult | None = None
+        if onset.estimated_time_s is not None:
+            distance_m = onset.estimated_time_s * self.speed_of_sound
+            ranging_result = RangingResult(
+                distance_m=distance_m,
+                algorithm=self.ranging_algorithm.name,
+                quality=1.0 if quality_metrics.is_accepted else 0.0,
+                extra={
+                    "chosen_candidate": onset.chosen_candidate,
+                    "quality_metrics": quality_metrics,
+                    "multipath": detection_result.meta["multipath"],
+                },
+            )
+            if self.current_session:
+                self.current_session.results.append(ranging_result)
+            if self.on_new_result:
+                self.on_new_result(ranging_result)
+
+        return detection_result, ranging_result
 
     # === 高层封装：单次测距（anchor / target 的调用方式稍有不同） === #
 
@@ -173,10 +226,26 @@ class ProcessingPipeline:
           - 组合信息调用 ranging_algorithm
         这里只预留接口，具体实现留给上层控制器。
         """
-        ...
+        if self.current_session is None:
+            self.start_session(self.scenario_cfg.name)
+        if self.beacon_waveform is None:
+            self.init_beacon()
+        play_duration = self.beacon_waveform.duration_s if self.beacon_waveform else 0.2
+        self.play_beacon()
+        recording = self.record_once(play_duration + 0.05)
+        _, ranging = self.process_received_signal(recording)
+        return ranging
 
     def run_single_ranging_cycle_target(self) -> RangingResult | None:
         """
         目标设备视角的单次测距过程。
         """
-        ...
+        if self.current_session is None:
+            self.start_session(self.scenario_cfg.name)
+        if self.beacon_waveform is None:
+            self.init_beacon()
+
+        record_duration = self.beacon_waveform.duration_s if self.beacon_waveform else 0.2
+        recording = self.record_once(record_duration + 0.05)
+        _, ranging = self.process_received_signal(recording)
+        return ranging

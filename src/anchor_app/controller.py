@@ -32,19 +32,29 @@ class AnchorController:
         """
         启动通信等。
         """
-        ...
+        self.messaging.on_message = self.on_message
+        self.messaging.start()
 
     def on_message(self, data: dict) -> None:
         """
         处理来自目标设备的消息。
         """
-        ...
+        msg_type = data.get("type")
+        if msg_type == "ranging_result":
+            payload = data.get("payload", {})
+            dist = payload.get("distance_m")
+            quality = payload.get("quality", 0.0)
+            if dist is not None:
+                self.ui.update_distance_display(dist, quality)
 
     def run_single_measurement(self) -> None:
         """
         执行简化的单次测距流程。
         """
-        ...
+        # Anchor 播放并录音本地信号，然后将检测结果发送给目标（此处简化为本地）
+        result = self.pipeline.run_single_ranging_cycle_anchor()
+        if result:
+            self.messaging.send_ranging_result(result)
 
     def on_new_result(self, result: RangingResult) -> None:
         """

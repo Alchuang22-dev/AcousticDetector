@@ -18,7 +18,7 @@ class MatchedFilter:
     """
 
     def __init__(self):
-        ...
+        self.last_template: np.ndarray | None = None
 
     def build_template(self, beacon: BeaconWaveform) -> np.ndarray:
         """
@@ -26,7 +26,9 @@ class MatchedFilter:
         """
         tpl = beacon.samples.astype(np.float32)
         energy = np.linalg.norm(tpl) + 1e-12
-        return (tpl / energy)[::-1]  # 反转做相关
+        tpl_norm = (tpl / energy)[::-1]  # 反转做相关
+        self.last_template = tpl_norm
+        return tpl_norm
 
     def apply(
         self,
@@ -36,6 +38,10 @@ class MatchedFilter:
         """
         对接收信号进行匹配滤波 / 相关计算。
         """
-        corr = np.correlate(received.astype(np.float32), template, mode="full")
-        lag_samples = np.arange(-(len(template) - 1), len(received))
+        tpl = template if template is not None else self.last_template
+        if tpl is None:
+            raise ValueError("MatchedFilter template is None. Call build_template first.")
+
+        corr = np.correlate(received.astype(np.float32), tpl, mode="full")
+        lag_samples = np.arange(-(len(tpl) - 1), len(received))
         return MatchedFilterResult(correlation=corr, lag_samples=lag_samples)
