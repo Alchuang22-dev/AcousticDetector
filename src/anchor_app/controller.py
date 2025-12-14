@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import csv
+import socket
+import time
 from typing import List
 
 from PySide6 import QtCore
-import socket
 
 from core.config import AudioConfig, ProbeConfig, ScenarioConfig
 from core.processing_pipeline import ProcessingPipeline
 from core.messaging import MessagingClient
 from core.models import RangingResult
+from core.protocol.messages import DetectionReportMessage
+from core.protocol.session_state import SessionState
+from core.protocol.scheduler import CycleScheduler
+from core.ranging_algorithms.beepbeep_like import BeepBeepLikeAlgorithm
 
 
 class AnchorController:
@@ -35,6 +40,9 @@ class AnchorController:
         self.measure_timer.timeout.connect(self.run_single_measurement)
         self.history: List[RangingResult] = []
         self._init_ui()
+        self.session_state = SessionState(session_id="anchor_session", role="anchor")
+        self.scheduler = CycleScheduler(role="anchor")
+        self.ranging_algo = BeepBeepLikeAlgorithm()
 
     def _init_ui(self) -> None:
         algos = ["beepbeep_like", "two_way_tof", "doppler_tracking"]
@@ -54,6 +62,8 @@ class AnchorController:
         self.messaging.start()
         self.ui.set_connection_status("listening")
         self.update_local_ips()
+        # send initial schedule if connected
+        self.send_cycle_schedule()
 
     # === Messaging callbacks === #
     def on_message(self, data: dict) -> None:
@@ -65,9 +75,13 @@ class AnchorController:
             if dist is not None:
                 self.ui.update_distance_display(dist, quality)
                 self.ui.add_history_item(dist, quality)
+        elif msg_type == "detection_report":
+            payload = data.get("payload", {})
+            self.handle_remote_detection(payload)
 
     # === Measurement === #
     def run_single_measurement(self) -> None:
+        self.session_state.mark_failed_if_overdue(time.monotonic())
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
         if bw:
@@ -93,6 +107,12 @@ class AnchorController:
                 f"Role: {rec.device_role}"
             )
 
+        # Send detection report for fusion
+        self.send_local_detection_report()
+        # move to next cycle for next run
+        self.session_state.current_cycle_id += 1
+        self.send_cycle_schedule()
+
     def start_measurement_loop(self) -> None:
         hz = max(1, int(self.ui.spin_refresh.value()))
         interval_ms = int(1000 / hz)
@@ -114,6 +134,7 @@ class AnchorController:
                 f"Sample rate: {rec.sample_rate}\n"
                 f"Role: {rec.device_role}"
             )
+        self.send_local_detection_report()
 
     def on_new_result(self, result: RangingResult) -> None:
         self.ui.update_distance_display(result.distance_m, result.quality)
@@ -135,7 +156,11 @@ class AnchorController:
         self.pipeline.audio_cfg.record_device = rec_idx
         self.pipeline.beacon_cfg.carrier_freq = float(self.ui.spin_carrier.value())
         self.pipeline.beacon_cfg.amplitude = float(self.ui.spin_amplitude.value())
-        # TODO: swap ranging_algorithm according to self.ui.combo_algo.currentText()
+        algo_name = self.ui.combo_algo.currentText()
+        if algo_name == "beepbeep_like":
+            self.ranging_algo = BeepBeepLikeAlgorithm()
+        # TODO: extend for other algorithms
+        self.pipeline.ranging_algorithm = self.ranging_algo
 
     def save_history_to_csv(self, path: str) -> None:
         with open(path, "w", newline="", encoding="utf-8") as f:
@@ -155,6 +180,108 @@ class AnchorController:
             pass
         ips = sorted(set(ips))
         self.ui.set_local_ips(ips, self.messaging.port)
+
+    def send_cycle_schedule(self) -> None:
+        if not self.messaging.is_connected():
+            return
+        cid = self.scheduler.next_cycle_id()
+        start_msg, emit_msg = self.scheduler.to_messages(
+            session_id=self.session_state.session_id,
+            cycle_id=cid,
+            sender_role="anchor",
+        )
+        cs = self.session_state.get_or_create_cycle(cid)
+        cs.status = "SCHEDULED"
+        cs.deadline_monotonic = time.monotonic() + emit_msg.emit_after_ms / 1000.0 + 0.1
+        self.session_state.current_cycle_id = cid
+        self.messaging.send_cycle_messages(start_msg, emit_msg)
+        self.ui.set_cycle_status(cid, cs.status)
+
+    # === Detection fusion === #
+    def send_local_detection_report(self) -> None:
+        det = self.pipeline.last_detection
+        if not det:
+            return
+        chosen = None
+        if det.chosen_index is not None and 0 <= det.chosen_index < len(det.candidates):
+            chosen = det.candidates[det.chosen_index]
+        payload = {
+            "session_id": self.session_state.session_id,
+            "cycle_id": self.session_state.current_cycle_id,
+            "beacon_id": det.beacon_id,
+            "toa_sample_index": chosen.sample_index if chosen else None,
+            "toa_time_offset_s": det.meta.get("onset_time_s"),
+            "sample_rate": det.meta.get("sample_rate"),
+            "algorithm": self.pipeline.ranging_algorithm.name,
+            "quality_score": det.quality_score,
+            "accepted": True,
+            "quality_metrics": det.meta.get("quality_metrics", {}),
+            "candidates": [
+                {"sample_index": c.sample_index, "metric_value": c.metric_value}
+                for c in det.candidates[:3]
+            ],
+            "tx_trigger_sample_index": None,
+            "tx_trigger_time_s": None,
+            "timestamp_monotonic_s": time.monotonic(),
+        }
+        self.messaging.send_detection_report(payload)
+
+    def handle_remote_detection(self, payload: dict) -> None:
+        cycle_id = payload.get("cycle_id", 0)
+        if cycle_id < self.session_state.current_cycle_id:
+            # out-of-order old packet; drop
+            return
+        if cycle_id > self.session_state.current_cycle_id:
+            self.session_state.current_cycle_id = cycle_id
+        cs = self.session_state.get_or_create_cycle(cycle_id)
+        cs.remote_detection = DetectionReportMessage(
+            msg_type="DETECTION_REPORT",
+            session_id=payload.get("session_id", ""),
+            cycle_id=cycle_id,
+            sender_role="target",
+            beacon_id=payload.get("beacon_id", 0),
+            toa_sample_index=payload.get("toa_sample_index"),
+            toa_time_offset_s=payload.get("toa_time_offset_s"),
+            quality_score=payload.get("quality_score", 0.0),
+            accepted=payload.get("accepted", False),
+            sample_rate=payload.get("sample_rate"),
+            algorithm=payload.get("algorithm"),
+            candidates=payload.get("candidates", []),
+            timestamp_monotonic_s=payload.get("timestamp_monotonic_s"),
+            tx_trigger_sample_index=payload.get("tx_trigger_sample_index"),
+            tx_trigger_time_s=payload.get("tx_trigger_time_s"),
+        )
+        cs.status = "REMOTE_DETECTION_RCVD"
+        # If we already have local detection for this cycle, compute fused ranging
+        if self.pipeline.last_detection and self.pipeline.last_detection.meta.get("onset_time_s") is not None:
+            self.compute_fused_ranging(cs)
+        else:
+            self.ui.set_cycle_status(cs.cycle_id, cs.status)
+
+    def compute_fused_ranging(self, cs) -> None:
+        local_det = self.pipeline.last_detection
+        remote_det = cs.remote_detection
+        if not local_det or not remote_det:
+            return
+        if cs.status == "FAILED":
+            return
+        anchor_report = {
+            "toa_time_offset_s": local_det.meta.get("onset_time_s"),
+            "sample_rate": local_det.meta.get("sample_rate"),
+        }
+        target_report = {
+            "toa_time_offset_s": remote_det.toa_time_offset_s,
+            "sample_rate": remote_det.sample_rate,
+        }
+        result = self.ranging_algo.estimate_from_reports(anchor_report, target_report)
+        if result is None:
+            return
+        self.history.append(result)
+        self.ui.add_history_item(result.distance_m, result.quality)
+        self.ui.update_distance_display(result.distance_m, result.quality)
+        cs.status = "RANGING_DONE"
+        self.session_state.prune_old_cycles()
+        self.ui.set_cycle_status(cs.cycle_id, cs.status)
 
     @staticmethod
     def _text_to_device_index(text: str) -> int | None:

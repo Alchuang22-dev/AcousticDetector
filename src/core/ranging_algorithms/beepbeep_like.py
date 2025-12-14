@@ -50,3 +50,39 @@ class BeepBeepLikeAlgorithm:
                 "round_trip_target_to_anchor": round_trip_2,
             },
         )
+
+    def estimate_from_reports(
+        self,
+        anchor_report: dict,
+        target_report: dict,
+    ) -> RangingResult | None:
+        """
+        根据双端 detection report 估计 ToF；若缺失一端则退化为单端。
+        """
+        ta = anchor_report.get("toa_time_offset_s")
+        tb = target_report.get("toa_time_offset_s")
+        sr_a = anchor_report.get("sample_rate")
+        sr_b = target_report.get("sample_rate")
+
+        if ta is None and tb is None:
+            return None
+
+        if ta is not None and tb is not None:
+            tof = 0.5 * (ta + tb)
+        elif ta is not None:
+            tof = ta
+        else:
+            tof = tb
+
+        distance_m = tof * self.speed_of_sound
+        return RangingResult(
+            distance_m=distance_m,
+            algorithm=self.name + "_reports",
+            quality=1.0,
+            extra={
+                "anchor_toa_s": ta,
+                "target_toa_s": tb,
+                "sample_rate_anchor": sr_a,
+                "sample_rate_target": sr_b,
+            },
+        )

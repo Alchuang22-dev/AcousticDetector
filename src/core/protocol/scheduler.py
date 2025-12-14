@@ -24,6 +24,7 @@ class CycleScheduler:
 
     def __init__(self, role: Literal["anchor", "target"]):
         self.role = role
+        self.current_cycle_id = 0
 
     def build_next_schedule(self, cycle_id: int) -> CycleSchedule:
         # 20 Hz => 50 ms per cycle. Anchor主导，Target按计划延迟发射。
@@ -58,3 +59,10 @@ class CycleScheduler:
             acoustic_window_ms=sched.acoustic_window_ms,
         )
         return start_msg, emit_msg
+
+    def next_cycle_id(self) -> int:
+        self.current_cycle_id += 1
+        return self.current_cycle_id
+
+    def reset(self) -> None:
+        self.current_cycle_id = 0

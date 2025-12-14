@@ -101,6 +101,7 @@ class ProcessingPipeline:
         # Callback for GUI / upper layer
         self.on_new_result: Optional[Callable[[RangingResult], None]] = None
         self.last_recording: RawRecording | None = None
+        self.last_detection: DetectionResult | None = None
 
     # === 初始化 / 会话管理 === #
 
@@ -189,6 +190,8 @@ class ProcessingPipeline:
             "reflected_count": len(mp.reflected_paths),
         }
         onset = self.onset_detector.estimate_onset(detection_result, recording.sample_rate)
+        detection_result.meta["onset_time_s"] = onset.estimated_time_s
+        detection_result.meta["sample_rate"] = recording.sample_rate
 
         # 4) 质量评估
         quality_metrics = self.quality_assessor.evaluate_detection(detection_result)
@@ -213,6 +216,7 @@ class ProcessingPipeline:
             if self.on_new_result:
                 self.on_new_result(ranging_result)
 
+        self.last_detection = detection_result
         return detection_result, ranging_result
 
     # === 高层封装：单次测距（anchor / target 的调用方式稍有不同） === #

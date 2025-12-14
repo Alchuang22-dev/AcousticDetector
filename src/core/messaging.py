@@ -5,6 +5,7 @@ from dataclasses import asdict
 from typing import Callable, Optional
 
 from .models import RangingResult
+from core.protocol.messages import CycleStartMessage, EmitScheduleMessage
 
 
 class MessagingClient:
@@ -43,7 +44,11 @@ class MessagingClient:
             threading.Thread(target=accept_loop, daemon=True).start()
         else:
             cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            cli.connect((self.host, self.port))
+            try:
+                cli.connect((self.host, self.port))
+            except OSError:
+                # 目标未监听时保持未连接状态
+                return
             self.sock = cli
             self._conn = cli
             threading.Thread(target=self._receive_from_socket, args=(cli,), daemon=True).start()
@@ -52,15 +57,33 @@ class MessagingClient:
         """发送一条 JSON 消息。"""
         import json
         if not self.sock and not self._conn:
-            raise RuntimeError("MessagingClient not started")
+            return
         payload = json.dumps(data).encode("utf-8") + b"\n"
         target = self._conn if self._conn is not None else self.sock
-        target.sendall(payload)
+        if target is None:
+            return
+        try:
+            target.sendall(payload)
+        except OSError:
+            # 未连接或连接断开时丢弃
+            return
 
     def send_ranging_result(self, result: RangingResult) -> None:
         """发送测距结果的帮助方法。"""
         data = {"type": "ranging_result", "payload": asdict(result)}
         self.send_json(data)
+
+    def send_detection_report(self, report: dict) -> None:
+        """发送 detection report（用于 BeepBeep/双端融合）。"""
+        data = {"type": "detection_report", "payload": report}
+        self.send_json(data)
+
+    def send_cycle_messages(self, start: CycleStartMessage, sched: EmitScheduleMessage) -> None:
+        self.send_json(asdict(start))
+        self.send_json(asdict(sched))
+
+    def is_connected(self) -> bool:
+        return self._conn is not None
 
     def receive_loop(self) -> None:
         """

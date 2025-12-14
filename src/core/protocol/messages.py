@@ -79,6 +79,9 @@ class DetectionReportMessage(BaseMessage):
     toa_time_offset_s: float | None = None
     quality_score: float = 0.0
     accepted: bool = False
+    sample_rate: int | None = None
+    algorithm: str | None = None
+    timestamp_monotonic_s: float | None = None
 
     # 可选：传前 K 个候选峰（用于 multipath/调试）
     candidates: List[Dict] = field(default_factory=list)

@@ -58,11 +58,13 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.btn_connect = QtWidgets.QPushButton("Start Server")
         self.label_conn = QtWidgets.QLabel("Status: idle")
         self.label_ips = QtWidgets.QLabel("Local IPs: --")
+        self.label_cycle = QtWidgets.QLabel("Cycle: 0 | state: INIT")
         conn_layout.addRow("Host:", self.edit_host)
         conn_layout.addRow("Port:", self.spin_port)
         conn_layout.addRow(self.btn_connect)
         conn_layout.addRow(self.label_conn)
         conn_layout.addRow(self.label_ips)
+        conn_layout.addRow(self.label_cycle)
 
         # Control buttons
         ctrl_layout = QtWidgets.QHBoxLayout()
@@ -150,6 +152,9 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
             self.label_ips.setText("Local IPs: " + ", ".join(f"{ip}:{port}" for ip in ips))
         else:
             self.label_ips.setText("Local IPs: --")
+
+    def set_cycle_status(self, cycle_id: int, state: str) -> None:
+        self.label_cycle.setText(f"Cycle: {cycle_id} | state: {state}")
 
     def update_tx_info(self, text: str) -> None:
         self.text_tx.setPlainText(text)
