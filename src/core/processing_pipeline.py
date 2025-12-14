@@ -100,6 +100,7 @@ class ProcessingPipeline:
 
         # Callback for GUI / upper layer
         self.on_new_result: Optional[Callable[[RangingResult], None]] = None
+        self.last_recording: RawRecording | None = None
 
     # === 初始化 / 会话管理 === #
 
@@ -139,6 +140,7 @@ class ProcessingPipeline:
         简单阻塞式录音，用于 demo。
         """
         rec = self.audio.record_blocking(duration_s)
+        self.last_recording = rec
         if self.current_session:
             self.current_session.recordings.append(rec)
         return rec

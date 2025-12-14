@@ -6,10 +6,7 @@ from PySide6 import QtWidgets
 
 class TargetMainWindow(QtWidgets.QMainWindow):
     """
-    目标设备 GUI：
-    - 开始测距按钮
-    - 结束测距按钮
-    - 显示最近一次测距结果
+    Target GUI: device selection, connection, controls, and result display.
     """
 
     def __init__(self):
@@ -18,40 +15,128 @@ class TargetMainWindow(QtWidgets.QMainWindow):
         self._setup_ui()
 
     def _setup_ui(self) -> None:
-        """
-        初始化界面。
-        """
         self.setWindowTitle("Target Acoustic Ranging")
         central = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(central)
-        self.btn_start = QtWidgets.QPushButton("开始测距")
-        self.btn_stop = QtWidgets.QPushButton("结束测距")
-        self.label_distance = QtWidgets.QLabel("距离: -- m")
-        self.label_quality = QtWidgets.QLabel("质量: --")
-        layout.addWidget(self.btn_start)
-        layout.addWidget(self.btn_stop)
-        layout.addWidget(self.label_distance)
-        layout.addWidget(self.label_quality)
-        layout.addStretch()
+        main_layout = QtWidgets.QVBoxLayout(central)
+
+        # Audio devices
+        device_group = QtWidgets.QGroupBox("Audio Devices")
+        device_layout = QtWidgets.QFormLayout(device_group)
+        self.combo_play = QtWidgets.QComboBox()
+        self.combo_rec = QtWidgets.QComboBox()
+        self.btn_refresh_devices = QtWidgets.QPushButton("Refresh Devices")
+        device_layout.addRow("Playback:", self.combo_play)
+        device_layout.addRow("Record:", self.combo_rec)
+        device_layout.addRow(self.btn_refresh_devices)
+
+        # Connection controls
+        conn_group = QtWidgets.QGroupBox("Connection")
+        conn_layout = QtWidgets.QFormLayout(conn_group)
+        self.edit_host = QtWidgets.QLineEdit("127.0.0.1")
+        self.spin_port = QtWidgets.QSpinBox()
+        self.spin_port.setRange(1, 65535)
+        self.spin_port.setValue(50001)
+        self.btn_connect = QtWidgets.QPushButton("Connect to Anchor")
+        self.label_conn = QtWidgets.QLabel("Status: idle")
+        self.label_ips = QtWidgets.QLabel("Local IPs: --")
+        conn_layout.addRow("Anchor Host:", self.edit_host)
+        conn_layout.addRow("Port:", self.spin_port)
+        conn_layout.addRow(self.btn_connect)
+        conn_layout.addRow(self.label_conn)
+        conn_layout.addRow(self.label_ips)
+
+        # Controls
+        ctrl_layout = QtWidgets.QHBoxLayout()
+        self.btn_start = QtWidgets.QPushButton("Start")
+        self.btn_stop = QtWidgets.QPushButton("Stop")
+        ctrl_layout.addWidget(self.btn_start)
+        ctrl_layout.addWidget(self.btn_stop)
+
+        # Latest result
+        result_group = QtWidgets.QGroupBox("Latest Result")
+        res_layout = QtWidgets.QFormLayout(result_group)
+        self.label_distance = QtWidgets.QLabel("Distance: -- m")
+        self.label_quality = QtWidgets.QLabel("Quality: --")
+        res_layout.addRow(self.label_distance)
+        res_layout.addRow(self.label_quality)
+
+        # Debug signals
+        debug_group = QtWidgets.QGroupBox("Debug Signals")
+        debug_layout = QtWidgets.QHBoxLayout(debug_group)
+        self.text_tx = QtWidgets.QTextEdit()
+        self.text_tx.setReadOnly(True)
+        self.text_tx.setPlaceholderText("Transmit signal summary / preview")
+        self.text_rx = QtWidgets.QTextEdit()
+        self.text_rx.setReadOnly(True)
+        self.text_rx.setPlaceholderText("Received signal summary / preview")
+        debug_layout.addWidget(self.text_tx)
+        debug_layout.addWidget(self.text_rx)
+
+        # History
+        hist_group = QtWidgets.QGroupBox("History")
+        hist_layout = QtWidgets.QVBoxLayout(hist_group)
+        self.list_history = QtWidgets.QListWidget()
+        hist_layout.addWidget(self.list_history)
+
+        # Assemble
+        main_layout.addWidget(device_group)
+        main_layout.addWidget(conn_group)
+        main_layout.addLayout(ctrl_layout)
+        main_layout.addWidget(result_group)
+        main_layout.addWidget(debug_group)
+        main_layout.addWidget(hist_group)
+        main_layout.addStretch()
         self.setCentralWidget(central)
+
+        # Signals
         self.btn_start.clicked.connect(self._on_start_clicked)
         self.btn_stop.clicked.connect(self._on_stop_clicked)
+        self.btn_refresh_devices.clicked.connect(self._on_refresh_devices)
+        self.btn_connect.clicked.connect(self._on_connect_clicked)
 
     def set_controller(self, controller) -> None:
         self.controller = controller
 
     def update_distance_display(self, distance_m: float, quality: float) -> None:
-        """
-        更新测距结果显示。
-        """
-        self.label_distance.setText(f"距离: {distance_m:.2f} m")
-        self.label_quality.setText(f"质量: {quality:.2f}")
+        self.label_distance.setText(f"Distance: {distance_m:.2f} m")
+        self.label_quality.setText(f"Quality: {quality:.2f}")
+        self.list_history.addItem(f"{len(self.list_history)+1:03d}: {distance_m:.3f} m | q={quality:.2f}")
+        self.list_history.scrollToBottom()
 
+    def set_connection_status(self, text: str) -> None:
+        self.label_conn.setText(f"Status: {text}")
+
+    def set_local_ips(self, ips: list[str], port: int) -> None:
+        if ips:
+            self.label_ips.setText("Local IPs: " + ", ".join(f"{ip}:{port}" for ip in ips))
+        else:
+            self.label_ips.setText("Local IPs: --")
+
+    def populate_devices(self, devices: list[str]) -> None:
+        self.combo_play.clear()
+        self.combo_rec.clear()
+        self.combo_play.addItems(devices)
+        self.combo_rec.addItems(devices)
+
+    def update_tx_info(self, text: str) -> None:
+        self.text_tx.setPlainText(text)
+
+    def update_rx_info(self, text: str) -> None:
+        self.text_rx.setPlainText(text)
+
+    # === Slots === #
     def _on_start_clicked(self) -> None:
         if self.controller:
-            # 目标设备可选择主动运行一次，或等待锚调度；此处先做本地一次
-            self.controller.pipeline.run_single_ranging_cycle_target()
+            self.controller.start_measurement_loop()
 
     def _on_stop_clicked(self) -> None:
-        # 预留：停止持续测距
-        pass
+        if self.controller:
+            self.controller.stop_measurement_loop()
+
+    def _on_refresh_devices(self) -> None:
+        if self.controller:
+            self.controller.refresh_audio_devices()
+
+    def _on_connect_clicked(self) -> None:
+        if self.controller:
+            self.controller.start_messaging(self.edit_host.text(), int(self.spin_port.value()))
