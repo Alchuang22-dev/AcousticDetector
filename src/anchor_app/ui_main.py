@@ -192,11 +192,11 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.combo_algo.clear()
         self.combo_algo.addItems(names)
 
-    def populate_devices(self, devices: list[str]) -> None:
+    def populate_devices(self, outputs: list[str], inputs: list[str]) -> None:
         self.combo_play.clear()
         self.combo_rec.clear()
-        self.combo_play.addItems(devices)
-        self.combo_rec.addItems(devices)
+        self.combo_play.addItems(outputs)
+        self.combo_rec.addItems(inputs)
 
     # === Slots === #
     def _on_start_clicked(self) -> None:

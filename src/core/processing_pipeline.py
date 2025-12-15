@@ -182,6 +182,7 @@ class ProcessingPipeline:
         )
         candidates = self.code_detector.detect_candidates(det_input)
         detection_result = self.code_detector.build_detection_result(det_input, candidates)
+        print(f"[Pipeline] candidates={len(candidates)} peak_max={det_input.corr_result.correlation.max() if det_input.corr_result.correlation.size else 'n/a'}")
 
         # 3) multipath 及 onset
         mp = self.multipath_handler.analyze(detection_result)

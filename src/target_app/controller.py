@@ -44,6 +44,7 @@ class TargetController:
 
     def start(self) -> None:
         self.messaging.on_message = self._handle_message_threadsafe
+        self.messaging.on_disconnect = self.on_disconnect
         # 不自动连接，等待用户点击 Connect；保持 idle 状态
         self.ui.set_connection_status("idle")
         self.session_state.current_cycle_id = 0
@@ -78,8 +79,14 @@ class TargetController:
     def _handle_message_threadsafe(self, data: dict) -> None:
         QtCore.QTimer.singleShot(0, lambda d=data: self.on_message(d))
 
+    def on_disconnect(self) -> None:
+        self.measure_timer.stop()
+        self.ui.set_connection_status("idle")
+        self.ui.update_distance_display(float("nan"), float("nan"))
+
     def run_single_measurement(self) -> None:
         if not self.messaging.is_connected():
+            print("[Target] skip measurement: not connected")
             return
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
@@ -94,6 +101,8 @@ class TargetController:
         if result:
             if result.quality >= 0.5:
                 self.messaging.send_ranging_result(result)
+            else:
+                print(f"[Target] low quality result={result.quality}, distance={result.distance_m}")
         self.send_local_detection_report()
         rec = self.pipeline.last_recording
         if rec:
@@ -111,6 +120,11 @@ class TargetController:
     def stop_measurement_loop(self) -> None:
         self.measure_timer.stop()
         self.ui.update_distance_display(float("nan"), float("nan"))
+        try:
+            self.messaging.stop()
+        except Exception:
+            pass
+        self.ui.set_connection_status("idle")
 
     def on_new_result(self, result: RangingResult) -> None:
         self.ui.update_distance_display(result.distance_m, result.quality)
@@ -119,10 +133,13 @@ class TargetController:
         try:
             import sounddevice as sd  # type: ignore
 
-            devices = [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices())]
+            devices = sd.query_devices()
+            outputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_output_channels", 0) > 0]
+            inputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_input_channels", 0) > 0]
         except Exception:
-            devices = ["Default"]
-        self.ui.populate_devices(devices)
+            outputs = ["Default"]
+            inputs = ["Default"]
+        self.ui.populate_devices(outputs, inputs)
 
     def update_local_ips(self) -> None:
         ips = []

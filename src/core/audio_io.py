@@ -38,6 +38,12 @@ class AudioIO:
             return
         if getattr(self, "_sd", None) is None:
             raise RuntimeError("sounddevice not available; cannot play audio")
+        print(f"[AudioIO] play_blocking len={len(samples)} sr={self.cfg.sample_rate} dev_play={self.cfg.playback_device}")
+        # Ensure correct channel shape
+        if samples.ndim == 1 and self.cfg.channels == 2:
+            samples = np.column_stack([samples, samples])
+        elif samples.ndim == 1 and self.cfg.channels == 1:
+            samples = samples.reshape(-1, 1)
         self._sd.play(samples, self.cfg.sample_rate)
         self._sd.wait()
 

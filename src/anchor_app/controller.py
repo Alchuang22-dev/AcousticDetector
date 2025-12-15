@@ -53,6 +53,7 @@ class AnchorController:
     # === Lifecycle === #
     def start(self) -> None:
         self.messaging.on_message = self._handle_message_threadsafe
+        self.messaging.on_disconnect = self.on_disconnect
         self.start_messaging("0.0.0.0", self.messaging.port)
         self.update_local_ips()
         self._connected_ip = None
@@ -87,6 +88,7 @@ class AnchorController:
     # === Measurement === #
     def run_single_measurement(self) -> None:
         if not self.messaging.is_connected():
+            print("[Anchor] skip measurement: not connected")
             return
         self.session_state.mark_failed_if_overdue(time.monotonic())
         self.apply_ui_settings()
@@ -108,6 +110,8 @@ class AnchorController:
                 self.ui.update_displacement_display(disp)
             if result.quality >= 0.5:
                 self.messaging.send_ranging_result(result)
+            else:
+                print(f"[Anchor] low quality result={result.quality}, distance={result.distance_m}")
         rec = self.pipeline.last_recording
         if rec:
             self.ui.update_rx_info(
@@ -131,6 +135,17 @@ class AnchorController:
     def stop_measurement_loop(self) -> None:
         self.measure_timer.stop()
         self.ui.update_distance_display(float("nan"), float("nan"))
+        try:
+            self.messaging.stop()
+        except Exception:
+            pass
+        self.ui.set_connection_status("idle")
+
+    def on_disconnect(self) -> None:
+        self.measure_timer.stop()
+        self.ui.set_connection_status("idle")
+        self.ui.update_distance_display(float("nan"), float("nan"))
+        self._connected_ip = None
 
     def run_health_check(self) -> None:
         self.apply_ui_settings()
@@ -156,10 +171,13 @@ class AnchorController:
         try:
             import sounddevice as sd  # type: ignore
 
-            devices = [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices())]
+            devices = sd.query_devices()
+            outputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_output_channels", 0) > 0]
+            inputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_input_channels", 0) > 0]
         except Exception:
-            devices = ["Default"]
-        self.ui.populate_devices(devices)
+            outputs = ["Default"]
+            inputs = ["Default"]
+        self.ui.populate_devices(outputs, inputs)
 
     def apply_ui_settings(self) -> None:
         play_idx = self._text_to_device_index(self.ui.combo_play.currentText())

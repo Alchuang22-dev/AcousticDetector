@@ -22,6 +22,7 @@ class MessagingClient:
         self.on_message: Optional[Callable[[dict], None]] = None
         self._running = False
         self._conn = None
+        self.on_disconnect: Optional[Callable[[], None]] = None
 
     def start(self) -> None:
         """启动通信（监听或连接）。"""
@@ -37,9 +38,13 @@ class MessagingClient:
             self.sock = srv
 
             def accept_loop():
-                conn, _ = srv.accept()
-                self._conn = conn
-                self._receive_from_socket(conn)
+                while self._running:
+                    try:
+                        conn, _ = srv.accept()
+                    except OSError:
+                        break
+                    self._conn = conn
+                    self._receive_from_socket(conn)
 
             threading.Thread(target=accept_loop, daemon=True).start()
         else:
@@ -57,15 +62,18 @@ class MessagingClient:
         """发送一条 JSON 消息。"""
         import json
         if not self.sock and not self._conn:
+            print("[Messaging] send_json skipped: no connection")
             return
         payload = json.dumps(data).encode("utf-8") + b"\n"
         target = self._conn if self._conn is not None else self.sock
         if target is None:
+            print("[Messaging] send_json skipped: target is None")
             return
         try:
             target.sendall(payload)
         except OSError:
             # 未连接或连接断开时丢弃
+            print("[Messaging] send_json failed: OSError sendall")
             return
 
     def send_ranging_result(self, result: RangingResult) -> None:
@@ -99,6 +107,15 @@ class MessagingClient:
             pass
         self._conn = None
         self.sock = None
+        print("[Messaging] stopped and connection cleared")
+
+    def _handle_disconnect(self):
+        self._conn = None
+        if self.on_disconnect:
+            try:
+                self.on_disconnect()
+            except Exception:
+                pass
 
     def receive_loop(self) -> None:
         """
@@ -117,7 +134,11 @@ class MessagingClient:
         import json
         buffer = b""
         while self._running:
-            chunk = sock.recv(4096)
+            try:
+                chunk = sock.recv(4096)
+            except OSError:
+                print("[Messaging] recv failed, closing connection")
+                break
             if not chunk:
                 break
             buffer += chunk
@@ -131,3 +152,4 @@ class MessagingClient:
                         self.on_message(data)
                 except json.JSONDecodeError:
                     continue
+        self._handle_disconnect()
