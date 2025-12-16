@@ -32,6 +32,9 @@ class AnchorController:
             probe_cfg=ProbeConfig(),
             scenario_cfg=ScenarioConfig(name="open_space"),
         )
+        # Temporary: relax quality gate to validate end-to-end ranging on low-SNR setups.
+        self.pipeline.quality_cfg.min_peak_ratio = 1.1
+        print(f"[Anchor] quality gate min_peak_ratio set to {self.pipeline.quality_cfg.min_peak_ratio}")
         self.pipeline.on_new_result = self.on_new_result
 
         self.messaging = MessagingClient(is_server=True, port=50001)
@@ -171,6 +174,32 @@ class AnchorController:
             )
             self._update_waveform_images(tx_samples=None, tx_sr=None, rx_samples=rec.samples, rx_sr=rec.sample_rate)
         self.send_local_detection_report()
+
+    def play_test_beacon(self) -> None:
+        """
+        Play a single beacon to verify the speaker/output chain without networking.
+        """
+        try:
+            self.apply_ui_settings()
+            self.pipeline.audio.open()
+            self.pipeline.init_beacon()
+            bw = self.pipeline.beacon_waveform
+            if not bw:
+                print("[Anchor] play_test_beacon: no beacon waveform")
+                return
+            print(
+                f"[Anchor] play_test_beacon carrier={self.pipeline.beacon_cfg.carrier_freq} "
+                f"amp={self.pipeline.beacon_cfg.amplitude} "
+                f"len={len(bw.samples)} dur={bw.duration_s:.3f}s play_dev={self.pipeline.audio_cfg.playback_device}"
+            )
+            self.pipeline.audio.play_blocking(bw.samples)
+        except Exception as exc:
+            print(f"[Anchor] play_test_beacon error: {exc}")
+        finally:
+            try:
+                self.pipeline.audio.close()
+            except Exception:
+                pass
 
     def on_new_result(self, result: RangingResult) -> None:
         self.ui.update_distance_display(result.distance_m, result.quality)

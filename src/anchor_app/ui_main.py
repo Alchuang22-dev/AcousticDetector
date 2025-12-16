@@ -71,9 +71,11 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.btn_start = QtWidgets.QPushButton("Start")
         self.btn_stop = QtWidgets.QPushButton("Stop")
         self.btn_health = QtWidgets.QPushButton("Health Check")
+        self.btn_play_test = QtWidgets.QPushButton("Play Test Beacon")
         ctrl_layout.addWidget(self.btn_start)
         ctrl_layout.addWidget(self.btn_stop)
         ctrl_layout.addWidget(self.btn_health)
+        ctrl_layout.addWidget(self.btn_play_test)
 
         # Latest result
         result_group = QtWidgets.QGroupBox("Latest Result")
@@ -137,6 +139,7 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
         self.btn_stop.clicked.connect(self._on_stop_clicked)
         self.btn_refresh_devices.clicked.connect(self._on_refresh_devices)
         self.btn_health.clicked.connect(self._on_health_check)
+        self.btn_play_test.clicked.connect(self._on_play_test)
         self.btn_connect.clicked.connect(self._on_connect_clicked)
         self.btn_save_csv.clicked.connect(self._on_save_csv)
         self.btn_clear_hist.clicked.connect(self.list_history.clear)
@@ -210,6 +213,10 @@ class AnchorMainWindow(QtWidgets.QMainWindow):
     def _on_health_check(self) -> None:
         if self.controller:
             self.controller.run_health_check()
+
+    def _on_play_test(self) -> None:
+        if self.controller:
+            self.controller.play_test_beacon()
 
     def _on_refresh_devices(self) -> None:
         if self.controller:
