@@ -1,11 +1,9 @@
 # core/audio_io.py
 from __future__ import annotations
 
-from typing import Optional
-import numpy as np
 import time
+import numpy as np
 
-# 假设 AudioConfig 和 RawRecording 仍然被导入
 from .config import AudioConfig
 from .models import RawRecording
 
@@ -13,85 +11,88 @@ from .models import RawRecording
 class AudioIO:
     """
     Wrapper for audio playback & recording.
-    改为使用 sounddevice 的默认设备，与 anchor_example.py 行为一致。
+    Keep behavior aligned with anchor_example: use sounddevice defaults, warm-up before first play.
     """
 
     def __init__(self, cfg: AudioConfig):
         self.cfg = cfg
-        self._stream = None  # 实际实现时替换为底层流对象
+        self._stream = None
         self.open()
 
     def open(self) -> None:
-        """
-        打开底层音频设备（如需要）。
-        """
         try:
             import sounddevice as sd  # type: ignore
             self._sd = sd
-            # 注意：如果 cfg 中的设备指定了，sounddevice 会在内部设置默认值，
-            # 但在调用 sd.rec/sd.play 时，如果不传 device 参数，就会使用 sounddevice 的全局默认值。
-            # 为了和 anchor_example.py 一致，我们不在这里设置 sounddevice 的默认设备。
         except ImportError:  # pragma: no cover - optional dependency
             self._sd = None
         self._warmed = False
         self._play_warmed = False
 
-
     def play_blocking(self, samples: np.ndarray) -> None:
         """
-        阻塞播放音频。
+        Blocking playback using sounddevice defaults; includes warm-up and FALLBACK logic.
         """
         if samples is None or len(samples) == 0:
             return
         if getattr(self, "_sd", None) is None:
             raise RuntimeError("sounddevice not available; cannot play audio")
-         # Ensure float32 and safe range
+
         samples = np.asarray(samples, dtype=np.float32)
-        if samples.ndim != 1 and samples.ndim != 2:
+        if samples.ndim not in (1, 2):
             raise ValueError(f"Invalid samples ndim={samples.ndim}")
 
-        # Optional: clip to [-1, 1] to avoid driver mute/limiter surprises
         samples = np.clip(samples, -1.0, 1.0)
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
         rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
         print(
             f"[AudioIO] play_blocking len={len(samples)} sr={self.cfg.sample_rate} "
-            # 删除了 dev_play={self.cfg.playback_device}
             f"peak={peak:.4f} rms={rms:.4f}"
         )
-        # Ensure correct channel shape
+
         if samples.ndim == 1 and self.cfg.channels == 2:
             samples = np.column_stack([samples, samples])
 
-        # # Warm-up similar to anchor_example: start a tiny record + sleep before first play
-        # if not getattr(self, "_play_warmed", False):
-        #     try:
-        #         frames_warm = int(0.05 * self.cfg.sample_rate)
-        #         _ = self._sd.rec(
-        #             frames_warm,
-        #             samplerate=self.cfg.sample_rate,
-        #             channels=self.cfg.channels,
-        #             dtype="float32",
-        #             # !! 不再指定 device，使用默认录音设备 !!
-        #         )
-        #         self._sd.sleep(50)
-        #         self._sd.stop()
-        #     except Exception:
-        #         pass
-        #     self._play_warmed = True
+        # Warm-up similar to anchor_example: start a tiny record + sleep before first play
+        if not getattr(self, "_play_warmed", False):
+            try:
+                frames_warm = int(0.05 * self.cfg.sample_rate)
+                # 使用默认录音设备进行 Warm-up
+                _ = self._sd.rec(
+                    frames_warm,
+                    samplerate=self.cfg.sample_rate,
+                    channels=self.cfg.channels,
+                    dtype="float32",
+                )
+                self._sd.sleep(50)
+                self._sd.stop()
+            except Exception:
+                pass
+            self._play_warmed = True
 
         try:
-            # !! 不再指定 device，使用默认播放设备 !!
-            self._sd.play(samples, samplerate=self.cfg.sample_rate)
+            # 1. 尝试使用默认播放设备 (即 self.cfg.playback_device，如果为 None 则使用全局默认)
+            self._sd.play(samples, samplerate=self.cfg.sample_rate, device=self.cfg.playback_device)
             self._sd.wait()
         except Exception as exc:
-            print(f"[AudioIO] play_blocking failed: {exc}")
-            raise
-
+            # 2. 如果失败，执行回退逻辑：尝试重置默认设备并重试
+            print(f"[AudioIO] play_blocking failed: {exc}. Trying fallback by resetting default device.")
+            try:
+                # 尝试将 PortAudio 的默认设备重置为 None，触发底层库的自动查找逻辑
+                self._sd.default.device = None
+                # 重试播放 (不指定 device 参数，依赖新的 PortAudio 默认/自动选择)
+                self._sd.play(samples, samplerate=self.cfg.sample_rate) 
+                self._sd.wait()
+                print("[AudioIO] play_blocking fallback succeeded")
+            except Exception as exc2:
+                # 3. 如果回退失败，抛出原始异常或回退异常
+                print(f"[AudioIO] play_blocking fallback failed: {exc2}")
+                # 重新抛出 original exception, 因为它是第一次失败的原因
+                # raise exc  # Alternatively, raise exc2 if the fallback failure is more informative
+                raise exc2
 
     def record_blocking(self, duration_s: float) -> RawRecording:
         """
-        阻塞录音，返回 RawRecording。
+        Blocking record; uses default recording device.
         """
         if getattr(self, "_sd", None) is None:
             raise RuntimeError("sounddevice not available; cannot record audio")
@@ -99,7 +100,6 @@ class AudioIO:
         print(
             f"[AudioIO] record_blocking start dur={duration_s:.3f}s frames={frames} "
             f"sr={self.cfg.sample_rate} ch={self.cfg.channels}"
-            # 删除了 dev_rec={self.cfg.record_device}
         )
         # warm-up: discard a short pre-record on first call to avoid device wake-up gap
         if not getattr(self, "_warmed", False):
@@ -110,7 +110,6 @@ class AudioIO:
                     samplerate=self.cfg.sample_rate,
                     channels=self.cfg.channels,
                     dtype="float32",
-                    # !! 不再指定 device，使用默认录音设备 !!
                 )
                 self._sd.wait()
             except Exception:
@@ -123,7 +122,6 @@ class AudioIO:
             samplerate=self.cfg.sample_rate,
             channels=self.cfg.channels,
             dtype="float32",
-            # !! 不再指定 device，使用默认录音设备 !!
         )
         self._sd.wait()
         samples = recorded.flatten().astype(np.float32)
@@ -136,14 +134,12 @@ class AudioIO:
             sample_rate=self.cfg.sample_rate,
             start_time_monotonic=start_ts,
             device_role="unknown",
-            # meta 中不再包含 record_device
             meta={},
         )
 
-
     def close(self) -> None:
         """
-        关闭底层音频流。
+        Close underlying audio stream.
         """
         if getattr(self, "_sd", None) is not None:
             try:
