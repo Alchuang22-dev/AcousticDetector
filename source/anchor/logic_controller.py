@@ -122,14 +122,10 @@ class AnchorLogic:
                 if target_data and 'delta_t' in target_data:
                     delta_time_b = float(target_data['delta_t'])
                     
-                    # 6. 计算最终距离 D [cite: 50]
-                    # D = c/2 * (Delta_Ta - Delta_Tb)
-                    # 注意：Delta_Tb 是 (t_B3 - t_B1)。由于 Target 后发声，Target 听到自己(t_B3)比听到Anchor(t_B1)晚很多。
-                    # 这里的公式假设 Delta 都是正值且代表 (后 - 前)。
-                    
+                    # 6. 计算最终距离 D
                     dist_cm = (self.cfg.SOUND_SPEED / 2.0) * abs(delta_time_a - delta_time_b)
                     
-                    # 推送结果
+                    # 构建结果字典
                     res = {
                         'valid': True,
                         'distance': round(dist_cm, 2),
@@ -137,7 +133,13 @@ class AnchorLogic:
                         'delta_b': round(delta_time_b * 1000, 2), # ms
                         'timestamp': datetime.now().strftime("%H:%M:%S")
                     }
+                    
+                    # [修复 1] 更新 Anchor 自己的 UI
                     self.emit('result_update', res)
+                    
+                    # [修复 2] !!! 关键新增 !!! 将结果回传给 Target
+                    self.net.send_to_target(res)
+                    
                 else:
                     logger.warning("Target data missing")
 
