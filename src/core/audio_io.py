@@ -99,6 +99,7 @@ class AudioIO:
             samplerate=self.cfg.sample_rate,
             channels=self.cfg.channels,
             dtype="float32",
+            device=self.cfg.record_device,
         )
         self._sd.wait()
         samples = recorded.flatten().astype(np.float32)
@@ -111,7 +112,7 @@ class AudioIO:
             sample_rate=self.cfg.sample_rate,
             start_time_monotonic=start_ts,
             device_role="unknown",
-            device=self.cfg.record_device,
+            meta={"record_device": self.cfg.record_device},
         )
 
 
