@@ -15,10 +15,18 @@ from core.signal_design import build_signal_bank
 from core.measurement import MeasurementEngine
 from core.network import UDPJsonEndpoint
 from core.data_logger import MeasurementLogger
+from core.utils import get_local_ip
 
 
 class TargetApp:
     def __init__(self) -> None:
+        self.local_ip = get_local_ip()
+        print("=" * 50)
+        print(f"  Target IP: {self.local_ip}")
+        print(f"  Listen Port: {net_cfg.target_listen_port}")
+        print("=" * 50)
+        print()
+
         self.root = tk.Tk()
         self.root.title("Target - Acoustic Ranging")
         self.status_var = tk.StringVar(value="Enter Anchor IP and click Connect")
@@ -44,6 +52,17 @@ class TargetApp:
         frame = ttk.Frame(self.root, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="Target Node", font=("Arial", 18, "bold")).pack()
+
+        # Local IP display
+        local_frame = ttk.Frame(frame)
+        local_frame.pack(fill="x", pady=(8, 4))
+        ttk.Label(local_frame, text="Local IP:", font=("Arial", 10)).pack(side="left")
+        ttk.Label(
+            local_frame,
+            text=f"{self.local_ip}:{net_cfg.target_listen_port}",
+            font=("Consolas", 12, "bold"),
+            foreground="blue"
+        ).pack(side="left", padx=8)
 
         # Anchor IP input
         ip_frame = ttk.Frame(frame)
@@ -94,7 +113,7 @@ class TargetApp:
         self.connect_btn.config(state="disabled")
         self.start_btn.config(state="normal")
         self.status_var.set(f"Connected to {anchor_ip}, click Start Listening")
-        print(f"Connected to Anchor: {anchor_ip}:{net_cfg.anchor_listen_port}")
+        print(f"[Target] Connected to Anchor: {anchor_ip}:{net_cfg.anchor_listen_port}")
 
     def start(self) -> None:
         if not self.endpoint:
@@ -102,10 +121,12 @@ class TargetApp:
             return
         self.ready.set()
         self.status_var.set("Listening, auto-responding to round_start")
+        print("[Target] Started listening for round_start")
 
     def stop(self) -> None:
         self.ready.clear()
         self.status_var.set("Stopped")
+        print("[Target] Stopped listening")
 
     def _handle_packet(self, payload: dict) -> None:
         if payload.get("type") != "round_start":
@@ -113,6 +134,7 @@ class TargetApp:
         if not self.ready.is_set():
             return
         round_id = payload.get("round", -1)
+        print(f"[Target] Received round_start for round {round_id}")
         self.status_var.set(f"Running Round {round_id}")
         threading.Thread(
             target=self._run_round, args=(round_id,), daemon=True
@@ -120,8 +142,11 @@ class TargetApp:
 
     def _run_round(self, round_id: int) -> None:
         try:
+            print(f"[Target] Running engine for round {round_id}")
             result = self.engine.run_round(round_id)
+            print(f"[Target] Engine done, delta={result.delta}")
         except Exception as exc:
+            print(f"[Target] Audio error: {exc}")
             self.status_var.set(f"Audio error: {exc}")
             return
 
@@ -138,6 +163,7 @@ class TargetApp:
                 "snr_remote": result.snr_remote,
             }
         )
+        print(f"[Target] Sent round_result for round {round_id}")
 
     def run(self) -> None:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)

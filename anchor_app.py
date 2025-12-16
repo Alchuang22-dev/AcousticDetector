@@ -33,9 +33,10 @@ class AnchorApp:
         
         self.root = tk.Tk()
         self.root.title("Anchor - Acoustic Ranging")
-        self.status_var = tk.StringVar(value="Idle")
+        self.status_var = tk.StringVar(value="Enter Target IP and click Connect")
         self.distance_var = tk.StringVar(value="-- m")
         self.fps_var = tk.StringVar(value="FPS: --")
+        self.target_ip_var = tk.StringVar(value="")
         self._build_ui()
 
         self.logger = MeasurementLogger(log_cfg)
@@ -50,12 +51,7 @@ class AnchorApp:
         )
         self.solver = DistanceSolver(calib_cfg, logger=self.logger)
 
-        self.endpoint = UDPJsonEndpoint(
-            local_port=net_cfg.anchor_listen_port,
-            peer_ip=net_cfg.target_ip,
-            peer_port=net_cfg.target_listen_port,
-        )
-        self.endpoint.add_handler(self._handle_packet)
+        self.endpoint: UDPJsonEndpoint | None = None
 
         self.loop_thread: threading.Thread | None = None
         self.running = threading.Event()
@@ -68,15 +64,25 @@ class AnchorApp:
         main = ttk.Frame(self.root, padding=16)
         main.pack(fill="both", expand=True)
         
-        ip_frame = ttk.Frame(main)
-        ip_frame.pack(fill="x", pady=(0, 12))
-        ttk.Label(ip_frame, text="Local IP:", font=("Arial", 10)).pack(side="left")
+        # Local IP display
+        local_frame = ttk.Frame(main)
+        local_frame.pack(fill="x", pady=(0, 8))
+        ttk.Label(local_frame, text="Local IP:", font=("Arial", 10)).pack(side="left")
         ttk.Label(
-            ip_frame, 
+            local_frame, 
             text=f"{self.local_ip}:{net_cfg.anchor_listen_port}", 
             font=("Consolas", 12, "bold"),
             foreground="blue"
         ).pack(side="left", padx=8)
+        
+        # Target IP input
+        ip_frame = ttk.Frame(main)
+        ip_frame.pack(fill="x", pady=(0, 12))
+        ttk.Label(ip_frame, text="Target IP:").pack(side="left")
+        self.ip_entry = ttk.Entry(ip_frame, textvariable=self.target_ip_var, width=16)
+        self.ip_entry.pack(side="left", padx=4)
+        self.connect_btn = ttk.Button(ip_frame, text="Connect", command=self._connect)
+        self.connect_btn.pack(side="left", padx=4)
         
         ttk.Label(main, text="Distance (m)", font=("Arial", 16)).pack()
         ttk.Label(
@@ -88,10 +94,47 @@ class AnchorApp:
 
         btn_frame = ttk.Frame(main)
         btn_frame.pack(pady=12)
-        ttk.Button(btn_frame, text="Start Ranging", command=self.start).grid(row=0, column=0, padx=8)
+        self.start_btn = ttk.Button(btn_frame, text="Start Ranging", command=self.start, state="disabled")
+        self.start_btn.grid(row=0, column=0, padx=8)
         ttk.Button(btn_frame, text="Stop Ranging", command=self.stop).grid(row=0, column=1, padx=8)
 
+    def _connect(self) -> None:
+        target_ip = self.target_ip_var.get().strip()
+        if not target_ip:
+            messagebox.showwarning("Warning", "Please enter Target IP address")
+            return
+
+        # Validate IP format
+        try:
+            parts = target_ip.split(".")
+            if len(parts) != 4 or not all(0 <= int(p) <= 255 for p in parts):
+                raise ValueError()
+        except ValueError:
+            messagebox.showerror("Error", "Invalid IP address format")
+            return
+
+        # Close existing endpoint if any
+        if self.endpoint:
+            self.endpoint.close()
+
+        net_cfg.target_ip = target_ip
+        self.endpoint = UDPJsonEndpoint(
+            local_port=net_cfg.anchor_listen_port,
+            peer_ip=target_ip,
+            peer_port=net_cfg.target_listen_port,
+        )
+        self.endpoint.add_handler(self._handle_packet)
+
+        self.ip_entry.config(state="disabled")
+        self.connect_btn.config(state="disabled")
+        self.start_btn.config(state="normal")
+        self.status_var.set(f"Connected to {target_ip}, click Start Ranging")
+        print(f"[Anchor] Connected to Target: {target_ip}:{net_cfg.target_listen_port}")
+
     def start(self) -> None:
+        if not self.endpoint:
+            messagebox.showwarning("Warning", "Please connect to Target first")
+            return
         if self.running.is_set():
             return
         self.running.set()
@@ -104,23 +147,39 @@ class AnchorApp:
         self.status_var.set("Stopped")
 
     def _measurement_loop(self) -> None:
+        print("[Anchor] Measurement loop started")
         last_time = time.perf_counter()
         while self.running.is_set():
             self.round_counter += 1
             round_id = self.round_counter
+            print(f"[Anchor] Starting round {round_id}")
+            
             future = RoundFuture()
             self.pending_results[round_id] = future
             self.endpoint.send({"type": "round_start", "round": round_id})
             time.sleep(net_cfg.start_guard)
+            
             try:
+                print(f"[Anchor] Running engine for round {round_id}")
                 anchor_result = self.engine.run_round(round_id)
+                print(f"[Anchor] Engine done, delta={anchor_result.delta}")
             except Exception as exc:
+                print(f"[Anchor] Audio error: {exc}")
                 self.ui_queue.put(("status", f"Audio error: {exc}"))
                 self.running.clear()
                 break
 
+            print(f"[Anchor] Waiting for target response...")
             target_payload = future.wait(timeout=net_cfg.round_timeout)
+            
+            now = time.perf_counter()
+            fps = 1.0 / (now - last_time)
+            last_time = now
+            self.ui_queue.put(("fps", f"FPS: {fps:.2f}"))
+            print(f"[Anchor] FPS: {fps:.2f}")
+            
             if not target_payload:
+                print(f"[Anchor] Timeout waiting for target!")
                 self.ui_queue.put(("status", f"Timeout waiting for target (round {round_id})"))
                 continue
 
@@ -139,10 +198,7 @@ class AnchorApp:
             distance = self.solver.solve(round_id, anchor_result, target_result)
             self.ui_queue.put(("distance", f"{distance:.3f} m"))
             self.ui_queue.put(("status", f"Round {round_id} done"))
-            now = time.perf_counter()
-            fps = 1.0 / (now - last_time)
-            last_time = now
-            self.ui_queue.put(("fps", f"FPS: {fps:.2f}"))
+            print(f"[Anchor] Round {round_id} done, distance={distance:.3f}m")
 
         self.status_var.set("Idle")
 
