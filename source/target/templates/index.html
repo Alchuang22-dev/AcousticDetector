@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Target Node - Acoustic Ranging</title>
+    <script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #121212; color: #e0e0e0; margin: 0; padding: 20px; }
+        .container { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+        .card { background-color: #1e1e1e; border-radius: 8px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        
+        h2 { margin-top: 0; color: #ffca28; border-bottom: 1px solid #333; padding-bottom: 10px; }
+        
+        .input-group { display: flex; gap: 10px; margin-bottom: 15px; }
+        input[type="text"], input[type="number"] { flex: 1; padding: 10px; background: #333; border: 1px solid #555; color: white; border-radius: 4px; }
+        
+        .btn { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: background 0.3s; }
+        .btn-connect { background-color: #0288d1; color: white; }
+        .btn-disconnect { background-color: #c62828; color: white; }
+        .btn:disabled { background-color: #444; cursor: not-allowed; }
+
+        .status-dot { height: 12px; width: 12px; background-color: #bbb; border-radius: 50%; display: inline-block; margin-right: 5px; }
+        .status-dot.green { background-color: #00e676; box-shadow: 0 0 8px #00e676; }
+        .status-dot.red { background-color: #ff1744; }
+
+        .chart-container { position: relative; height: 150px; width: 100%; }
+        
+        /* Log Styles */
+        .log-box { height: 100px; overflow-y: auto; font-family: monospace; font-size: 12px; color: #aaa; background: #000; padding: 5px; border: 1px solid #333;}
+        .log-item { margin-bottom: 2px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="card">
+        <div style="display:flex; justify-content:space-between;">
+            <h1 style="margin:0; font-size: 24px;">Target Node</h1>
+            <div style="text-align: right;">
+                <small style="display:block; color:#888">My IP: <span id="localIp">Loading...</span></small>
+                <div style="margin-top:5px;">
+                    <span id="statusDot" class="status-dot red"></span>
+                    <span id="statusText">DISCONNECTED</span>
+                </div>
+            </div>
+        </div>
+        
+        <hr style="border:0; border-top:1px solid #333; margin: 15px 0;">
+
+        <div class="input-group">
+            <input type="text" id="anchorIpInput" placeholder="Enter Anchor IP (e.g., 192.168.1.100)">
+            <button id="btnConnect" class="btn btn-connect" onclick="connect()">CONNECT</button>
+            <button id="btnDisconnect" class="btn btn-disconnect" onclick="disconnect()" style="display:none;">DISCONNECT</button>
+        </div>
+        
+        <div style="display: flex; gap: 20px; align-items: center;">
+             <div>
+                 <label style="color:#aaa; font-size:12px;">Delay (s)</label>
+                 <input type="number" step="0.05" id="targetDelay" value="0.2" style="width: 80px; padding: 5px;" onchange="updateConfig()">
+             </div>
+             <div>
+                 <span style="font-size:12px; color:#aaa;">Audio Status: </span>
+                 <span id="audioStatusText" style="color: #ff1744">CHECKING</span>
+             </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Signal Response (RX)</h2>
+        <div class="chart-container">
+            <canvas id="waveformChart"></canvas>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Latest Result</h2>
+        <div id="resultContainer" style="text-align: center;">
+            <div style="text-align: center; color: #555; padding: 20px;" id="waitingMsg">
+                Waiting for Anchor measurement...
+            </div>
+            
+            <div id="resultData" style="display:none;">
+                <div style="font-size: 48px; color: #ffca28; font-weight: bold;">
+                    <span id="resDistance">--</span> <span style="font-size: 16px; color:#888;">cm</span>
+                </div>
+                <div style="color: #888; margin-top: 5px;">
+                    ΔTa: <span id="resDeltaA">--</span>ms | ΔTb: <span id="resDeltaB">--</span>ms
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Logs</h2>
+        <div class="log-box" id="logBox"></div>
+    </div>
+</div>
+
+<script>
+    const socket = io();
+    let chart = null;
+
+    window.onload = function() {
+        initChart();
+        fetchSystemInfo();
+    }
+
+    function fetchSystemInfo() {
+        fetch('/api/ip').then(r => r.json()).then(d => document.getElementById('localIp').innerText = d.ip);
+        fetch('/api/health').then(r => r.json()).then(d => {
+            if(d.delay_setting) document.getElementById('targetDelay').value = d.delay_setting;
+            
+            const audioText = document.getElementById('audioStatusText');
+            if(d.audio_ok) {
+                audioText.innerText = "READY";
+                audioText.style.color = "#00e676";
+            } else {
+                audioText.innerText = "ERROR";
+                audioText.style.color = "#ff1744";
+            }
+        });
+    }
+
+    // --- Socket Events ---
+    
+    socket.on('status_update', (data) => {
+        const dot = document.getElementById('statusDot');
+        const text = document.getElementById('statusText');
+        const btnConn = document.getElementById('btnConnect');
+        const btnDis = document.getElementById('btnDisconnect');
+        const inp = document.getElementById('anchorIpInput');
+
+        if(data.connected) {
+            dot.className = "status-dot green";
+            text.innerText = "LINKED";
+            btnConn.style.display = 'none';
+            btnDis.style.display = 'block';
+            inp.disabled = true;
+        } else {
+            dot.className = "status-dot red";
+            text.innerText = "DISCONNECTED";
+            btnConn.style.display = 'block';
+            btnDis.style.display = 'none';
+            inp.disabled = false;
+        }
+    });
+
+    socket.on('waveform_update', (msg) => updateChart(msg.data));
+    socket.on('server_log', (data) => addLog(data.msg));
+    socket.on('debug_log', (data) => addLog(data.msg));
+    
+    socket.on('result_update', (data) => {
+        document.getElementById('waitingMsg').style.display = 'none';
+        document.getElementById('resultData').style.display = 'block';
+        
+        document.getElementById('resDistance').innerText = data.distance;
+        document.getElementById('resDeltaA').innerText = data.delta_a;
+        document.getElementById('resDeltaB').innerText = data.delta_b;
+        
+        addLog(`Dist: ${data.distance} cm`);
+    });
+
+    // --- Controls ---
+
+    function connect() {
+        const ip = document.getElementById('anchorIpInput').value;
+        if(ip) {
+            addLog(`Connecting to ${ip}...`);
+            socket.emit('connect_anchor', {ip: ip});
+        }
+    }
+
+    function disconnect() {
+        socket.emit('disconnect_anchor');
+    }
+
+    function updateConfig() {
+        const delay = document.getElementById('targetDelay').value;
+        socket.emit('config_update', {target_delay: delay});
+        addLog(`Delay config sent: ${delay}s`);
+    }
+
+    function addLog(msg) {
+        const box = document.getElementById('logBox');
+        const div = document.createElement('div');
+        div.className = 'log-item';
+        div.innerText = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        box.prepend(div);
+    }
+
+    // --- Chart ---
+
+    function initChart() {
+        const ctx = document.getElementById('waveformChart').getContext('2d');
+        chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: Array(300).fill(''),
+                datasets: [{
+                    label: 'Signal',
+                    data: [],
+                    borderColor: '#ffca28',
+                    borderWidth: 1,
+                    pointRadius: 0,
+                    tension: 0.1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false,
+                scales: {
+                    y: { min: -1, max: 1, grid: { color: '#333' } },
+                    x: { display: false }
+                },
+                plugins: { legend: { display: false } }
+            }
+        });
+    }
+
+    function updateChart(data) {
+        if (chart) {
+            chart.data.datasets[0].data = data.slice(0, 500);
+            chart.update();
+        }
+    }
+</script>
+</body>
+</html>

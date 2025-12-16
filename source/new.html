@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<style>
+    .tree { font-family: 'Consolas', 'Monaco', monospace; line-height: 1.6; color: #d4d4d4; background-color: #1e1e1e; padding: 20px; border-radius: 8px; }
+    .folder { color: #569cd6; font-weight: bold; }
+    .file { color: #ce9178; }
+    .comment { color: #6a9955; font-style: italic; margin-left: 15px; }
+    ul { list-style-type: none; padding-left: 20px; border-left: 1px solid #444; }
+    li { margin: 5px 0; }
+</style>
+</head>
+<body>
+
+<div class="tree">
+    <div>ROOT/</div>
+    <ul>
+        <li>
+            <span class="folder">common/</span>
+            <span class="comment">// 公共底层库：严格物理层抽象，不含业务逻辑</span>
+            <ul>
+                <li><span class="file">__init__.py</span></li>
+                <li><span class="file">acoustic_io.py</span> <span class="comment"># 声波收发器：封装 SoundDevice，处理 playrec 和 阻塞/非阻塞</span></li>
+                <li><span class="file">dsp_utils.py</span> <span class="comment"># 信号处理核：Chirp生成、互相关(Correlation)、峰值查找</span></li>
+                <li><span class="file">net_transport.py</span> <span class="comment"># 网络传输层：极简的 TCP Client/Server 封装</span></li>
+                <li><span class="file">logger.py</span> <span class="comment"># 统一日志格式，区分 UI 日志和文件日志</span></li>
+            </ul>
+        </li>
+        
+        <li>
+            <span class="folder">anchor/</span>
+            <span class="comment">// 锚节点业务层</span>
+            <ul>
+                <li><span class="file">main.py</span> <span class="comment"># 程序入口：启动 UI 和 Controller</span></li>
+                <li><span class="file">gui_modern.py</span> <span class="comment"># 纯 View 层：PySide6 界面，含波形图和仪表盘</span></li>
+                <li><span class="file">logic_controller.py</span> <span class="comment"># 核心业务层：BeepBeep 主控状态机、距离计算公式</span></li>
+            </ul>
+        </li>
+
+        <li>
+            <span class="folder">target/</span>
+            <span class="comment">// 目标节点业务层</span>
+            <ul>
+                <li><span class="file">main.py</span> <span class="comment"># 程序入口</span></li>
+                <li><span class="file">gui_modern.py</span> <span class="comment"># 纯 View 层：界面逻辑</span></li>
+                <li><span class="file">logic_controller.py</span> <span class="comment"># 核心业务层：BeepBeep 从机状态机 (后发声逻辑)</span></li>
+            </ul>
+        </li>
+
+        <li>
+            <span class="folder">tests/</span>
+            <span class="comment">// 单元测试 (排查硬件问题的关键)</span>
+            <ul>
+                <li><span class="file">test_audio.py</span> <span class="comment"># 不开 UI，仅测试麦克风扬声器回环</span></li>
+                <li><span class="file">test_algo.py</span> <span class="comment"># 仅测试算法，输入模拟数据验证距离计算</span></li>
+            </ul>
+        </li>
+        
+        <li><span class="file">requirements.txt</span></li>
+        <li><span class="file">run_anchor.bat / .sh</span></li>
+        <li><span class="file">run_target.bat / .sh</span></li>
+    </ul>
+</div>
+
+</body>
+</html>
