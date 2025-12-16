@@ -5,6 +5,7 @@ from typing import Optional
 import numpy as np
 import time
 
+# 假设 AudioConfig 和 RawRecording 仍然被导入
 from .config import AudioConfig
 from .models import RawRecording
 
@@ -12,7 +13,7 @@ from .models import RawRecording
 class AudioIO:
     """
     Wrapper for audio playback & recording.
-    实现上可以用 sounddevice / PyAudio，这里先留接口。
+    改为使用 sounddevice 的默认设备，与 anchor_example.py 行为一致。
     """
 
     def __init__(self, cfg: AudioConfig):
@@ -27,9 +28,13 @@ class AudioIO:
         try:
             import sounddevice as sd  # type: ignore
             self._sd = sd
+            # 注意：如果 cfg 中的设备指定了，sounddevice 会在内部设置默认值，
+            # 但在调用 sd.rec/sd.play 时，如果不传 device 参数，就会使用 sounddevice 的全局默认值。
+            # 为了和 anchor_example.py 一致，我们不在这里设置 sounddevice 的默认设备。
         except ImportError:  # pragma: no cover - optional dependency
             self._sd = None
         self._warmed = False
+        self._play_warmed = False
 
 
     def play_blocking(self, samples: np.ndarray) -> None:
@@ -51,19 +56,37 @@ class AudioIO:
         rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
         print(
             f"[AudioIO] play_blocking len={len(samples)} sr={self.cfg.sample_rate} "
-            f"dev_play={self.cfg.playback_device} peak={peak:.4f} rms={rms:.4f}"
+            # 删除了 dev_play={self.cfg.playback_device}
+            f"peak={peak:.4f} rms={rms:.4f}"
         )
         # Ensure correct channel shape
-        # Ensure correct channel shape (only if you explicitly want stereo)
         if samples.ndim == 1 and self.cfg.channels == 2:
             samples = np.column_stack([samples, samples])
 
-        self._sd.play(
-            samples,
-            samplerate=self.cfg.sample_rate,
-            device=self.cfg.playback_device,
-        )
-        self._sd.wait()
+        # # Warm-up similar to anchor_example: start a tiny record + sleep before first play
+        # if not getattr(self, "_play_warmed", False):
+        #     try:
+        #         frames_warm = int(0.05 * self.cfg.sample_rate)
+        #         _ = self._sd.rec(
+        #             frames_warm,
+        #             samplerate=self.cfg.sample_rate,
+        #             channels=self.cfg.channels,
+        #             dtype="float32",
+        #             # !! 不再指定 device，使用默认录音设备 !!
+        #         )
+        #         self._sd.sleep(50)
+        #         self._sd.stop()
+        #     except Exception:
+        #         pass
+        #     self._play_warmed = True
+
+        try:
+            # !! 不再指定 device，使用默认播放设备 !!
+            self._sd.play(samples, samplerate=self.cfg.sample_rate)
+            self._sd.wait()
+        except Exception as exc:
+            print(f"[AudioIO] play_blocking failed: {exc}")
+            raise
 
 
     def record_blocking(self, duration_s: float) -> RawRecording:
@@ -75,7 +98,8 @@ class AudioIO:
         frames = int(duration_s * self.cfg.sample_rate)
         print(
             f"[AudioIO] record_blocking start dur={duration_s:.3f}s frames={frames} "
-            f"sr={self.cfg.sample_rate} dev_rec={self.cfg.record_device} ch={self.cfg.channels}"
+            f"sr={self.cfg.sample_rate} ch={self.cfg.channels}"
+            # 删除了 dev_rec={self.cfg.record_device}
         )
         # warm-up: discard a short pre-record on first call to avoid device wake-up gap
         if not getattr(self, "_warmed", False):
@@ -86,7 +110,7 @@ class AudioIO:
                     samplerate=self.cfg.sample_rate,
                     channels=self.cfg.channels,
                     dtype="float32",
-                    device=self.cfg.record_device,
+                    # !! 不再指定 device，使用默认录音设备 !!
                 )
                 self._sd.wait()
             except Exception:
@@ -99,7 +123,7 @@ class AudioIO:
             samplerate=self.cfg.sample_rate,
             channels=self.cfg.channels,
             dtype="float32",
-            device=self.cfg.record_device,
+            # !! 不再指定 device，使用默认录音设备 !!
         )
         self._sd.wait()
         samples = recorded.flatten().astype(np.float32)
@@ -112,7 +136,8 @@ class AudioIO:
             sample_rate=self.cfg.sample_rate,
             start_time_monotonic=start_ts,
             device_role="unknown",
-            meta={"record_device": self.cfg.record_device},
+            # meta 中不再包含 record_device
+            meta={},
         )
 
 
@@ -125,4 +150,3 @@ class AudioIO:
                 self._sd.stop()
             except Exception:
                 pass
-        

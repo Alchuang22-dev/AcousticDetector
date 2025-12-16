@@ -187,6 +187,11 @@ class AnchorController:
             if not bw:
                 print("[Anchor] play_test_beacon: no beacon waveform")
                 return
+            try:
+                import sounddevice as sd  # type: ignore
+                print(f"[Anchor] play_test_beacon default devices out/in: {sd.default.device}")
+            except Exception as exc:
+                print(f"[Anchor] play_test_beacon cannot inspect devices: {exc}")
             print(
                 f"[Anchor] play_test_beacon carrier={self.pipeline.beacon_cfg.carrier_freq} "
                 f"amp={self.pipeline.beacon_cfg.amplitude} "
@@ -206,22 +211,19 @@ class AnchorController:
 
     # === UI helpers === #
     def refresh_audio_devices(self) -> None:
-        try:
-            import sounddevice as sd  # type: ignore
-
-            devices = sd.query_devices()
-            outputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_output_channels", 0) > 0]
-            inputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_input_channels", 0) > 0]
-        except Exception:
-            outputs = ["Default"]
-            inputs = ["Default"]
-        self.ui.populate_devices(outputs, inputs)
+        """
+        [修改点]
+        固定为系统默认设备，与 anchor_example.py 行为一致。
+        UI 只显示“Default”，设备索引保持 None。
+        """
+        # Fixed to system defaults; still populate a minimal hint for UI consistency.
+        # 我们只显示 Default 选项，用户即使选择其他选项，也会在 apply_ui_settings 中被覆盖为 None。
+        self.ui.populate_devices(["Default"], ["Default"])
 
     def apply_ui_settings(self) -> None:
-        play_idx = self._text_to_device_index(self.ui.combo_play.currentText())
-        rec_idx = self._text_to_device_index(self.ui.combo_rec.currentText())
-        self.pipeline.audio_cfg.playback_device = play_idx
-        self.pipeline.audio_cfg.record_device = rec_idx
+        # Use default system devices (align with anchor_example behavior)
+        self.pipeline.audio_cfg.playback_device = None
+        self.pipeline.audio_cfg.record_device = None
         self.pipeline.beacon_cfg.carrier_freq = float(self.ui.spin_carrier.value())
         self.pipeline.beacon_cfg.amplitude = float(self.ui.spin_amplitude.value())
         algo_name = self.ui.combo_algo.currentText()

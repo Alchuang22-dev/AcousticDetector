@@ -139,16 +139,8 @@ class TargetController:
         self.ui.update_distance_display(result.distance_m, result.quality)
 
     def refresh_audio_devices(self) -> None:
-        try:
-            import sounddevice as sd  # type: ignore
-
-            devices = sd.query_devices()
-            outputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_output_channels", 0) > 0]
-            inputs = [f"{i}: {d['name']}" for i, d in enumerate(devices) if d.get("max_input_channels", 0) > 0]
-        except Exception:
-            outputs = ["Default"]
-            inputs = ["Default"]
-        self.ui.populate_devices(outputs, inputs)
+        # Fixed to system defaults; still populate a minimal hint for UI consistency.
+        self.ui.populate_devices(["Default"], ["Default"])
 
     def update_local_ips(self) -> None:
         ips = []
@@ -163,10 +155,9 @@ class TargetController:
         self.ui.set_local_ips(ips, self.messaging.port)
 
     def apply_ui_settings(self) -> None:
-        play_idx = self._text_to_device_index(self.ui.combo_play.currentText())
-        rec_idx = self._text_to_device_index(self.ui.combo_rec.currentText())
-        self.pipeline.audio_cfg.playback_device = play_idx
-        self.pipeline.audio_cfg.record_device = rec_idx
+        # Use default system devices (align with anchor_example behavior)
+        self.pipeline.audio_cfg.playback_device = None
+        self.pipeline.audio_cfg.record_device = None
 
     @staticmethod
     def _text_to_device_index(text: str) -> int | None:
