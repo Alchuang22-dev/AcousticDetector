@@ -19,6 +19,7 @@
         .btn { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: background 0.3s; }
         .btn-connect { background-color: #0288d1; color: white; }
         .btn-disconnect { background-color: #c62828; color: white; }
+        .btn-update { background-color: #ffca28; color: #121212; width: 100%; margin-top: 10px; }
         .btn:disabled { background-color: #444; cursor: not-allowed; }
 
         .status-dot { height: 12px; width: 12px; background-color: #bbb; border-radius: 50%; display: inline-block; margin-right: 5px; }
@@ -27,9 +28,13 @@
 
         .chart-container { position: relative; height: 150px; width: 100%; }
         
-        /* Log Styles */
+        /* Config Grid */
+        .config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+        .form-group label { display: block; font-size: 12px; color: #888; margin-bottom: 2px; }
+        
         .log-box { height: 100px; overflow-y: auto; font-family: monospace; font-size: 12px; color: #aaa; background: #000; padding: 5px; border: 1px solid #333;}
         .log-item { margin-bottom: 2px; }
+        .log-warn { color: #ffca28; }
     </style>
 </head>
 <body>
@@ -55,16 +60,35 @@
             <button id="btnDisconnect" class="btn btn-disconnect" onclick="disconnect()" style="display:none;">DISCONNECT</button>
         </div>
         
-        <div style="display: flex; gap: 20px; align-items: center;">
-             <div>
-                 <label style="color:#aaa; font-size:12px;">Delay (s)</label>
-                 <input type="number" step="0.05" id="targetDelay" value="0.2" style="width: 80px; padding: 5px;" onchange="updateConfig()">
-             </div>
+        <div style="display: flex; gap: 20px; align-items: center; margin-bottom: 15px;">
              <div>
                  <span style="font-size:12px; color:#aaa;">Audio Status: </span>
                  <span id="audioStatusText" style="color: #ff1744">CHECKING</span>
              </div>
         </div>
+
+        <details open>
+            <summary style="cursor: pointer; color: #ffca28; font-weight: bold; font-size: 14px;">Signal Configuration</summary>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label>Target Delay (s)</label>
+                    <input type="number" step="0.05" id="targetDelay" value="0.2">
+                </div>
+                <div class="form-group">
+                    <label>Min Peak Height (0.01-1.0)</label>
+                    <input type="number" step="0.01" id="peakThreshold" value="0.2">
+                </div>
+                <div class="form-group">
+                    <label>Freq Start (Hz)</label>
+                    <input type="number" id="fStart" value="2000">
+                </div>
+                <div class="form-group">
+                    <label>Freq End (Hz)</label>
+                    <input type="number" id="fEnd" value="6000">
+                </div>
+            </div>
+            <button class="btn btn-update" onclick="updateConfig()">Apply Configuration</button>
+        </details>
     </div>
 
     <div class="card">
@@ -72,6 +96,7 @@
         <div class="chart-container">
             <canvas id="waveformChart"></canvas>
         </div>
+        <div style="text-align: right;"><small id="chartStats" style="color:#ffca28">Max Amp: --</small></div>
     </div>
 
     <div class="card">
@@ -102,24 +127,15 @@
     const socket = io();
     let chart = null;
 
-    window.onload = function() {
-        initChart();
-        fetchSystemInfo();
-    }
+    window.onload = function() { initChart(); fetchSystemInfo(); }
 
     function fetchSystemInfo() {
         fetch('/api/ip').then(r => r.json()).then(d => document.getElementById('localIp').innerText = d.ip);
         fetch('/api/health').then(r => r.json()).then(d => {
             if(d.delay_setting) document.getElementById('targetDelay').value = d.delay_setting;
-            
             const audioText = document.getElementById('audioStatusText');
-            if(d.audio_ok) {
-                audioText.innerText = "READY";
-                audioText.style.color = "#00e676";
-            } else {
-                audioText.innerText = "ERROR";
-                audioText.style.color = "#ff1744";
-            }
+            if(d.audio_ok) { audioText.innerText = "READY"; audioText.style.color = "#00e676"; }
+            else { audioText.innerText = "ERROR"; audioText.style.color = "#ff1744"; }
         });
     }
 
@@ -133,32 +149,32 @@
         const inp = document.getElementById('anchorIpInput');
 
         if(data.connected) {
-            dot.className = "status-dot green";
-            text.innerText = "LINKED";
-            btnConn.style.display = 'none';
-            btnDis.style.display = 'block';
-            inp.disabled = true;
+            dot.className = "status-dot green"; text.innerText = "LINKED";
+            btnConn.style.display = 'none'; btnDis.style.display = 'block'; inp.disabled = true;
         } else {
-            dot.className = "status-dot red";
-            text.innerText = "DISCONNECTED";
-            btnConn.style.display = 'block';
-            btnDis.style.display = 'none';
-            inp.disabled = false;
+            dot.className = "status-dot red"; text.innerText = "DISCONNECTED";
+            btnConn.style.display = 'block'; btnDis.style.display = 'none'; inp.disabled = false;
         }
     });
 
-    socket.on('waveform_update', (msg) => updateChart(msg.data));
+    socket.on('waveform_update', (msg) => {
+        if(chart) {
+            chart.data.datasets[0].data = msg.data.slice(0, 500);
+            chart.update();
+            const maxVal = Math.max(...msg.data.map(Math.abs));
+            document.getElementById('chartStats').innerText = `Max Amp: ${maxVal.toFixed(3)}`;
+        }
+    });
+    
     socket.on('server_log', (data) => addLog(data.msg));
     socket.on('debug_log', (data) => addLog(data.msg));
     
     socket.on('result_update', (data) => {
         document.getElementById('waitingMsg').style.display = 'none';
         document.getElementById('resultData').style.display = 'block';
-        
         document.getElementById('resDistance').innerText = data.distance;
         document.getElementById('resDeltaA').innerText = data.delta_a;
         document.getElementById('resDeltaB').innerText = data.delta_b;
-        
         addLog(`Dist: ${data.distance} cm`);
     });
 
@@ -166,20 +182,19 @@
 
     function connect() {
         const ip = document.getElementById('anchorIpInput').value;
-        if(ip) {
-            addLog(`Connecting to ${ip}...`);
-            socket.emit('connect_anchor', {ip: ip});
-        }
+        if(ip) { addLog(`Connecting to ${ip}...`); socket.emit('connect_anchor', {ip: ip}); }
     }
 
-    function disconnect() {
-        socket.emit('disconnect_anchor');
-    }
+    function disconnect() { socket.emit('disconnect_anchor'); }
 
     function updateConfig() {
-        const delay = document.getElementById('targetDelay').value;
-        socket.emit('config_update', {target_delay: delay});
-        addLog(`Delay config sent: ${delay}s`);
+        const cfg = {
+            target_delay: document.getElementById('targetDelay').value,
+            peak_threshold: document.getElementById('peakThreshold').value,
+            f_start: document.getElementById('fStart').value,
+            f_end: document.getElementById('fEnd').value
+        };
+        socket.emit('config_update', cfg);
     }
 
     function addLog(msg) {
@@ -190,41 +205,13 @@
         box.prepend(div);
     }
 
-    // --- Chart ---
-
     function initChart() {
         const ctx = document.getElementById('waveformChart').getContext('2d');
         chart = new Chart(ctx, {
             type: 'line',
-            data: {
-                labels: Array(300).fill(''),
-                datasets: [{
-                    label: 'Signal',
-                    data: [],
-                    borderColor: '#ffca28',
-                    borderWidth: 1,
-                    pointRadius: 0,
-                    tension: 0.1
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                animation: false,
-                scales: {
-                    y: { min: -1, max: 1, grid: { color: '#333' } },
-                    x: { display: false }
-                },
-                plugins: { legend: { display: false } }
-            }
+            data: { labels: Array(300).fill(''), datasets: [{ label: 'Amp', data: [], borderColor: '#ffca28', borderWidth: 1, pointRadius: 0, tension: 0.1 }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { min: -1, max: 1, grid: { color: '#333' } }, x: { display: false } }, plugins: { legend: { display: false } } }
         });
-    }
-
-    function updateChart(data) {
-        if (chart) {
-            chart.data.datasets[0].data = data.slice(0, 500);
-            chart.update();
-        }
     }
 </script>
 </body>

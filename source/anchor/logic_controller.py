@@ -4,6 +4,7 @@ import time
 import numpy as np
 import json
 from datetime import datetime
+import scipy.signal as signal
 from common.config import SystemConfig
 from common.acoustic_io import AcousticDevice
 from common.dsp_utils import SignalProcessor
@@ -14,137 +15,147 @@ logger = setup_logger("AnchorCtrl")
 
 class AnchorLogic:
     def __init__(self, event_emitter):
-        """
-        event_emitter: 一个函数，用于向 Web 前端推送数据 (socketio.emit)
-        """
         self.emit = event_emitter
         self.cfg = SystemConfig
         self.running = False
         self.is_connected = False
         
-        # 模块初始化
         self.audio = AcousticDevice()
         self.net = AnchorServer(self.cfg.DEFAULT_PORT)
         self.processor = SignalProcessor()
         
-        # 预生成 Chirp 信号
-        self.chirp = self.processor.generate_chirp()
+        # 动态参数
+        self.peak_threshold = 0.3 # 默认阈值 30%
         
-        # 启动网络服务
+        self._regenerate_signal()
+        
         self.net.start(on_client_connected=self._on_target_connect)
-        
-        # 启动主循环线程
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
+    def _regenerate_signal(self):
+        """当频率配置改变时重新生成 Chirp"""
+        logger.info(f"Regenerating Chirp: {self.cfg.F_START}-{self.cfg.F_END}Hz, {self.cfg.CHIRP_DURATION}s")
+        self.chirp = self.processor.generate_chirp()
+
     def _on_target_connect(self, conn, addr):
         self.is_connected = True
-        logger.info(f"UI Update: Target Connected {addr}")
+        logger.info(f"Target Connected {addr}")
         self.emit('status_update', {'connected': True, 'ip': addr[0]})
 
     def start_ranging(self):
-        if not self.is_connected:
-            logger.warning("Cannot start: Target not connected")
-            return False
+        if not self.is_connected: return False
         self.running = True
-        logger.info("Ranging Started")
         return True
 
     def stop_ranging(self):
         self.running = False
-        logger.info("Ranging Stopped")
 
     def get_health_status(self):
-        """物理设备健康检查"""
         try:
             devs = self.audio.list_devices()
-            # 简单检查：是否有输入输出设备
             has_in = any(d['max_input_channels'] > 0 for d in devs)
-            has_out = any(d['max_output_channels'] > 0 for d in devs)
-            
             return {
-                "audio_ok": has_in and has_out,
-                "device_count": len(devs),
-                "default_sample_rate": self.cfg.SAMPLE_RATE,
+                "audio_ok": has_in,
                 "net_port": self.cfg.DEFAULT_PORT
             }
         except Exception as e:
-            return {"audio_ok": False, "error": str(e)}
+            return {"audio_ok": False}
 
     def update_config(self, new_cfg):
-        """允许前端动态调整采样率等 (需要重启生效的部分暂未实现)"""
-        # 示例：更新录音时长
-        if 'rec_duration' in new_cfg:
-            self.cfg.REC_DURATION = float(new_cfg['rec_duration'])
-        logger.info(f"Config updated: {new_cfg}")
+        """处理前端发来的新配置"""
+        try:
+            regen_needed = False
+            if 'rec_duration' in new_cfg:
+                self.cfg.REC_DURATION = float(new_cfg['rec_duration'])
+            
+            if 'peak_threshold' in new_cfg:
+                self.peak_threshold = float(new_cfg['peak_threshold'])
+                logger.info(f"Threshold set to {self.peak_threshold}")
+
+            if 'f_start' in new_cfg:
+                self.cfg.F_START = float(new_cfg['f_start'])
+                regen_needed = True
+            
+            if 'f_end' in new_cfg:
+                self.cfg.F_END = float(new_cfg['f_end'])
+                regen_needed = True
+
+            if regen_needed:
+                self._regenerate_signal()
+                
+            logger.info("Config updated successfully")
+        except Exception as e:
+            logger.error(f"Config Update Failed: {e}")
 
     def _loop(self):
-        """BeepBeep 主循环 """
         while True:
             if not self.running or not self.is_connected:
                 time.sleep(0.1)
                 continue
             
             try:
-                # 1. 通知 Target 开始 (发送指令)
+                # 1. Send Command
                 self.net.send_to_target({"cmd": "START_RANGING"})
                 
-                # 2. 本地发声与录音 (阻塞直到完成)
-                # Anchor 先发声，或者几乎同时。BeepBeep 允许时序偏差。
-                # 关键是记录下 Anchor 听到自己 (t_A1) 和听到 Target (t_A3) 的时刻
+                # 2. Play & Record
                 recording = self.audio.play_and_record(self.chirp)
                 
-                # 3. 信号处理 (计算 Delta_Ta)
-                # 计算互相关
+                # 3. DSP Processing
                 corr = self.processor.calculate_correlation(recording, self.chirp)
-                # 寻找双峰
-                p1, p2, valid = self.processor.find_beepbeep_peaks(corr)
                 
-                # 4. 数据推送 (波形图)
-                # 降采样 50 倍以节省带宽，仅用于视觉确认 "是不是噪音"
-                vis_wave = recording[::50].tolist() 
+                # --- 增强的 Peak Finding 逻辑 (支持动态阈值) ---
+                # 使用前端设置的 peak_threshold，而不是死板的 0.3
+                max_val = np.max(np.abs(corr))
+                min_dist = int(self.cfg.SAMPLE_RATE * 0.05)
+                
+                peaks, _ = signal.find_peaks(np.abs(corr), height=max_val * self.peak_threshold, distance=min_dist)
+                
+                vis_wave = recording[::50].tolist()
                 self.emit('waveform_update', {'data': vis_wave})
 
+                # --- 详细的 Debug 日志 ---
+                valid = False
+                delta_time_a = 0
+                
+                if len(peaks) >= 2:
+                    sorted_peaks = np.sort(peaks)
+                    delta_samples_a = sorted_peaks[1] - sorted_peaks[0]
+                    delta_time_a = self.processor.sample_to_time(delta_samples_a)
+                    valid = True
+                else:
+                    # 关键调试信息：告诉用户为什么失败
+                    msg = f"Peaks miss. MaxCorr={max_val:.4f}, Threshold={self.peak_threshold}, Found={len(peaks)}"
+                    logger.warning(msg)
+                    self.emit('result_update', {'valid': False, 'msg': msg})
+                
                 if not valid:
-                    logger.warning("Peaks not found (Signal weak?)")
-                    self.emit('result_update', {'valid': False, 'msg': 'Signal weak'})
-                    time.sleep(0.1) # 避免死循环跑飞
+                    time.sleep(0.2)
                     continue
 
-                # Delta Ta = (t_A3 - t_A1)
-                delta_samples_a = p2 - p1
-                delta_time_a = self.processor.sample_to_time(delta_samples_a)
-                
-                # 5. 等待 Target 回传它的 Delta_Tb
-                # 阻塞接收，带超时
-                target_data = self.net.recv_json(self.net.client_conn) # 注意：这里为了简化直接用了socket recv
+                # 4. Receive from Target
+                target_data = self.net.recv_json(self.net.client_conn)
                 
                 if target_data and 'delta_t' in target_data:
                     delta_time_b = float(target_data['delta_t'])
                     
-                    # 6. 计算最终距离 D
                     dist_cm = (self.cfg.SOUND_SPEED / 2.0) * abs(delta_time_a - delta_time_b)
                     
-                    # 构建结果字典
                     res = {
                         'valid': True,
                         'distance': round(dist_cm, 2),
-                        'delta_a': round(delta_time_a * 1000, 2), # ms
-                        'delta_b': round(delta_time_b * 1000, 2), # ms
+                        'delta_a': round(delta_time_a * 1000, 2),
+                        'delta_b': round(delta_time_b * 1000, 2),
                         'timestamp': datetime.now().strftime("%H:%M:%S")
                     }
-                    
-                    # [修复 1] 更新 Anchor 自己的 UI
                     self.emit('result_update', res)
-                    
-                    # [修复 2] !!! 关键新增 !!! 将结果回传给 Target
                     self.net.send_to_target(res)
-                    
                 else:
-                    logger.warning("Target data missing")
+                    err_msg = target_data.get('error', 'No Data') if target_data else 'Timeout'
+                    logger.warning(f"Target error: {err_msg}")
+                    self.emit('result_update', {'valid': False, 'msg': f"Target: {err_msg}"})
 
-                # 控制刷新率 (约 10-20Hz)
-                time.sleep(0.05) 
+                time.sleep(0.1) 
 
             except Exception as e:
                 logger.error(f"Loop Error: {e}")

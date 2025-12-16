@@ -2,6 +2,7 @@
 import threading
 import time
 import numpy as np
+import scipy.signal as signal  # 引入 signal 以支持手动 find_peaks
 from datetime import datetime
 from common.config import SystemConfig
 from common.acoustic_io import AcousticDevice
@@ -18,28 +19,33 @@ class TargetLogic:
         self.running = False
         self.is_connected = False
         
-        # 模块初始化
         self.audio = AcousticDevice()
         self.net = TargetClient()
         self.processor = SignalProcessor()
         
-        # 预生成 Chirp 信号
-        self.chirp = self.processor.generate_chirp()
+        # 动态参数
+        self.peak_threshold = 0.2  # Target 端默认阈值稍微低一点，因为环境可能更嘈杂
         
-        # 接收线程
+        self._regenerate_signal()
+        
         self.thread = None
 
+    def _regenerate_signal(self):
+        """重新生成 Chirp 信号"""
+        logger.info(f"Regenerating Chirp: {self.cfg.F_START}-{self.cfg.F_END}Hz")
+        self.chirp = self.processor.generate_chirp()
+
     def connect_to_anchor(self, ip):
-        """连接到 Anchor"""
+        # [Fix] 去除空格
+        ip = ip.strip()
+        if ip.startswith("http://"): ip = ip.replace("http://", "")
+            
         if self.net.connect(ip, self.cfg.DEFAULT_PORT):
             self.is_connected = True
             self.running = True
-            
-            # 启动监听循环
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._loop, daemon=True)
                 self.thread.start()
-            
             logger.info(f"Connected to Anchor at {ip}")
             return True
         return False
@@ -52,7 +58,6 @@ class TargetLogic:
         logger.info("Disconnected from Anchor")
 
     def get_health_status(self):
-        """复用 Anchor 的健康检查逻辑"""
         try:
             devs = self.audio.list_devices()
             has_in = any(d['max_input_channels'] > 0 for d in devs)
@@ -66,65 +71,80 @@ class TargetLogic:
             return {"audio_ok": False, "error": str(e)}
 
     def update_config(self, new_cfg):
-        if 'target_delay' in new_cfg:
-            self.cfg.TARGET_DELAY = float(new_cfg['target_delay'])
-        logger.info(f"Config updated: {new_cfg}")
+        try:
+            regen_needed = False
+            if 'target_delay' in new_cfg:
+                self.cfg.TARGET_DELAY = float(new_cfg['target_delay'])
+            
+            if 'peak_threshold' in new_cfg:
+                self.peak_threshold = float(new_cfg['peak_threshold'])
+                logger.info(f"Threshold set to {self.peak_threshold}")
+
+            if 'f_start' in new_cfg:
+                self.cfg.F_START = float(new_cfg['f_start'])
+                regen_needed = True
+            
+            if 'f_end' in new_cfg:
+                self.cfg.F_END = float(new_cfg['f_end'])
+                regen_needed = True
+
+            if regen_needed:
+                self._regenerate_signal()
+                
+            logger.info(f"Config updated: {new_cfg}")
+        except Exception as e:
+            logger.error(f"Config Update Failed: {e}")
 
     def _loop(self):
-        """Target 主循环：监听 -> 响应"""
+        """Target 主循环"""
         logger.info("Target Loop Started")
         
         while self.running and self.is_connected:
             try:
-                # 1. 阻塞等待 Anchor 的指令
                 msg = self.net.recv_from_anchor()
-                if not msg: break 
+                if not msg: 
+                    logger.warning("Connection lost")
+                    self.is_connected = False
+                    self.emit('status_update', {'connected': False})
+                    break
 
                 if msg.get('cmd') == 'START_RANGING':
-                    # [修复] 移除 time.sleep，改为在信号前填充静音
-                    # 这样 Target 可以立即开始录音，不错过 Anchor 的信号
-                    
-                    # time.sleep(self.cfg.TARGET_DELAY)  <-- 删除这行
-                    
                     # 1. 构造含静音的发射信号
                     delay_samples = int(self.cfg.SAMPLE_RATE * self.cfg.TARGET_DELAY)
                     silence = np.zeros(delay_samples)
-                    # 发射信号 = [静音 + Chirp]
                     emission_signal = np.concatenate([silence, self.chirp])
                     
-                    # 2. 立即播放并录音 (录音长度需要相应增加以容纳延迟)
-                    # 确保录音时长足够覆盖：延迟 + Chirp + 额外冗余
+                    # 2. 录音时长 = 延迟 + Chirp时长 + 额外余量
                     rec_len = self.cfg.TARGET_DELAY + self.cfg.REC_DURATION
                     recording = self.audio.play_and_record(emission_signal, rec_duration=rec_len)
                     
                     # 3. 信号处理
                     corr = self.processor.calculate_correlation(recording, self.chirp)
-                    p1, p2, valid = self.processor.find_beepbeep_peaks(corr)
                     
-                    # 推送波形 (降采样)
+                    # [手动 Peak Finding] 使用动态阈值
+                    max_val = np.max(np.abs(corr))
+                    min_dist = int(self.cfg.SAMPLE_RATE * 0.05)
+                    
+                    peaks, _ = signal.find_peaks(np.abs(corr), height=max_val * self.peak_threshold, distance=min_dist)
+                    
                     vis_wave = recording[::50].tolist()
                     self.emit('waveform_update', {'data': vis_wave})
                     
-                    if valid:
-                        # [cite_start]计算 Delta Tb = (t_B3 - t_B1) [cite: 49]
-                        # t_B1: 收到 Anchor (先)
-                        # t_B3: 收到 自己 (后，因为有 TARGET_DELAY)
-                        delta_samples = p2 - p1
+                    if len(peaks) >= 2:
+                        sorted_peaks = np.sort(peaks)
+                        # t_B1 (Anchor), t_B3 (Self)
+                        delta_samples = sorted_peaks[1] - sorted_peaks[0]
                         delta_time = self.processor.sample_to_time(delta_samples)
                         
-                        # 5. 发送结果回 Anchor
                         self.net.send_to_anchor({'delta_t': delta_time})
-                        
-                        # 仅供本地显示的中间结果
                         self.emit('debug_log', {'msg': f'Processed: ΔTb={delta_time*1000:.2f}ms'})
                     else:
-                        logger.warning("Peaks not found on Target")
-                        # 发送空包或错误标识，防止 Anchor 死等
+                        msg = f"Peaks miss. Max={max_val:.3f} Thresh={self.peak_threshold} Found={len(peaks)}"
+                        logger.warning(msg)
+                        self.emit('debug_log', {'msg': msg})
                         self.net.send_to_anchor({'error': 'peaks_missing'})
 
-                # --- 收到最终结果 (可选，Anchor 算完发回来用于展示) ---
                 elif 'distance' in msg:
-                    # 这里假设 Anchor 算完后会广播结果给 Target 显示
                     res = msg
                     res['timestamp'] = datetime.now().strftime("%H:%M:%S")
                     self.emit('result_update', res)
