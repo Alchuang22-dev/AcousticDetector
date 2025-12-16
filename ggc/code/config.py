@@ -2,22 +2,28 @@
 
 # Audio Settings
 SAMPLE_RATE = 48000
-DURATION = 0.15          # Chirp 信号长度
-RECORD_DURATION = 2.0    # 录音时长 (适当加长以容纳网络延迟)
+CHIRP_DURATION = 0.5     # 信号持续时间 (Matlab: 0.5)
+RECORD_DURATION = 3.0    # 录音总时长 (Matlab: T * 6 = 3.0)
 
-# Orthogonal Signals (正交信号)
-# Target 使用低频段
-TARGET_F_START = 15000
-TARGET_F_END = 18000
-
-# Anchor 使用高频段
-ANCHOR_F_START = 19000
+# 频率设置 (参考 Matlab 示例，分为两个频段避免干扰)
+# Anchor: 4k - 6k
+ANCHOR_F_START = 20000
 ANCHOR_F_END = 22000
 
+# Target: 6k - 8k
+TARGET_F_START = 22000
+TARGET_F_END = 24000
+
 # Timing
-BEACON_INTERVAL = 1.5      # Anchor 循环发送信号的间隔 (秒)
-ANCHOR_DELAY_SILENCE = 0.5 # Anchor 录音前的一小段静音
+# Target 在开始录音后，等待多久才播放声音
+# 这确保了 Anchor 的声音先到达，Target 的声音后发出，互不重叠
+TARGET_WAIT_TIME = CHIRP_DURATION * 3  # 1.5秒
 
 # Network
-PORT = 65432
+PORT = 20000
 SPEED_OF_SOUND = 343.0
+
+# 物理校准 (单位: 米)
+# 设备自身的扬声器到麦克风的距离
+DIST_AA = 0.05 
+DIST_BB = 0.05
