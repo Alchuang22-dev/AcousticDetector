@@ -170,9 +170,21 @@ class ProcessingPipeline:
         if self.beacon_waveform is None:
             return None, None
 
+        rec_peak = float(np.max(np.abs(recording.samples))) if len(recording.samples) else 0.0
+        rec_rms = float(np.sqrt(np.mean(np.square(recording.samples)))) if len(recording.samples) else 0.0
+        print(
+            f"[Pipeline] processing start role={self.role} sr={recording.sample_rate} "
+            f"len={len(recording.samples)} peak={rec_peak:.6f} rms={rec_rms:.6f}"
+        )
+
         # 1) matched filter / correlation
         template = self.matched_filter.build_template(self.beacon_waveform)
         corr_result = self.matched_filter.apply(recording.samples, template)
+        corr_peak = corr_result.correlation.max() if corr_result.correlation.size else 0.0
+        print(
+            f"[Pipeline] matched_filter done tpl_len={len(template)} corr_len={len(corr_result.correlation)} "
+            f"corr_peak={corr_peak:.6f}"
+        )
 
         # 2) code detection（多候选）
         det_input = CodeDetectionInput(
@@ -182,7 +194,12 @@ class ProcessingPipeline:
         )
         candidates = self.code_detector.detect_candidates(det_input)
         detection_result = self.code_detector.build_detection_result(det_input, candidates)
-        print(f"[Pipeline] candidates={len(candidates)} peak_max={det_input.corr_result.correlation.max() if det_input.corr_result.correlation.size else 'n/a'}")
+        peak_max = det_input.corr_result.correlation.max() if det_input.corr_result.correlation.size else 0.0
+        top_vals = [f"{c.metric_value:.6f}" for c in candidates[:3]]
+        print(
+            f"[Pipeline] candidates={len(candidates)} peak_max={peak_max} sr={recording.sample_rate} "
+            f"dur={len(recording.samples)/recording.sample_rate:.3f}s top3={top_vals}"
+        )
 
         # 3) multipath 及 onset
         mp = self.multipath_handler.analyze(detection_result)
@@ -193,19 +210,33 @@ class ProcessingPipeline:
         onset = self.onset_detector.estimate_onset(detection_result, recording.sample_rate)
         detection_result.meta["onset_time_s"] = onset.estimated_time_s
         detection_result.meta["sample_rate"] = recording.sample_rate
+        print(
+            "[Pipeline] onset_estimate "
+            f"onset_s={onset.estimated_time_s} chosen_idx={onset.chosen_candidate} "
+            f"multipath={detection_result.meta['multipath']}"
+        )
 
         # 4) 质量评估
         quality_metrics = self.quality_assessor.evaluate_detection(detection_result)
         detection_result.quality_score = float(quality_metrics.peak_ratio or 0.0)
+        detection_result.meta["quality_metrics"] = quality_metrics
+        snr_db = quality_metrics.snr_db if quality_metrics.snr_db is not None else float("nan")
+        print(
+            "[Pipeline] quality "
+            f"snr_db={snr_db:.2f} "
+            f"peak_ratio={quality_metrics.peak_ratio} "
+            f"multipath_strength={quality_metrics.multipath_strength} "
+            f"is_accepted={quality_metrics.is_accepted}"
+        )
 
         # 5) 简单 ToF 距离估计（单向）
         ranging_result: RangingResult | None = None
-        if onset.estimated_time_s is not None:
+        if onset.estimated_time_s is not None and quality_metrics.is_accepted:
             distance_m = onset.estimated_time_s * self.speed_of_sound
             ranging_result = RangingResult(
                 distance_m=distance_m,
                 algorithm=self.ranging_algorithm.name,
-                quality=1.0 if quality_metrics.is_accepted else 0.0,
+                quality=1.0,
                 extra={
                     "chosen_candidate": onset.chosen_candidate,
                     "quality_metrics": quality_metrics,
@@ -216,6 +247,11 @@ class ProcessingPipeline:
                 self.current_session.results.append(ranging_result)
             if self.on_new_result:
                 self.on_new_result(ranging_result)
+        else:
+            print(
+                f"[Pipeline] skip ranging: onset={onset.estimated_time_s} accepted={quality_metrics.is_accepted} "
+                f"quality={quality_metrics} candidates={len(detection_result.candidates)}"
+            )
 
         self.last_detection = detection_result
         return detection_result, ranging_result

@@ -41,6 +41,10 @@ class QualityAssessor:
 
         snr_db = 10 * (peak_ratio if peak_ratio > 0 else 0)
         is_ok = peak_ratio >= self.cfg.min_peak_ratio
+        print(
+            f"[Quality] peak_max={peak_max:.6f} second={peak_second:.6f} "
+            f"peak_ratio={peak_ratio:.3f} min_ratio={self.cfg.min_peak_ratio} accepted={is_ok}"
+        )
 
         return QualityMetrics(
             snr_db=snr_db,

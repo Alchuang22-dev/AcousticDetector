@@ -7,6 +7,7 @@ from PySide6 import QtCore
 import socket
 import time
 import numpy as np
+from dataclasses import asdict
 
 from core.config import AudioConfig, ProbeConfig, ScenarioConfig
 from core.processing_pipeline import ProcessingPipeline
@@ -54,6 +55,7 @@ class TargetController:
         self.messaging.port = port
         self.messaging.start()
         self.ui.set_connection_status("connected" if self.messaging.is_connected() else "idle")
+        print(f"[Target] start_messaging host={host} port={port} connected={self.messaging.is_connected()}")
         self.update_local_ips()
         # If not connected (anchor not up), status remains idle and sends are skipped.
 
@@ -88,6 +90,11 @@ class TargetController:
         if not self.messaging.is_connected():
             print("[Target] skip measurement: not connected")
             return
+        print(
+            f"[Target] run_single_measurement cycle={self.session_state.current_cycle_id} "
+            f"sr={self.pipeline.audio_cfg.sample_rate} "
+            f"play_dev={self.pipeline.audio_cfg.playback_device} rec_dev={self.pipeline.audio_cfg.record_device}"
+        )
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
         if bw:
@@ -103,6 +110,8 @@ class TargetController:
                 self.messaging.send_ranging_result(result)
             else:
                 print(f"[Target] low quality result={result.quality}, distance={result.distance_m}")
+        else:
+            print("[Target] pipeline returned no ranging result")
         self.send_local_detection_report()
         rec = self.pipeline.last_recording
         if rec:
@@ -221,7 +230,7 @@ class TargetController:
             "algorithm": self.pipeline.ranging_algorithm.name,
             "quality_score": det.quality_score,
             "accepted": True,
-            "quality_metrics": det.meta.get("quality_metrics", {}),
+            "quality_metrics": self._qm_to_dict(det.meta.get("quality_metrics")),
             "candidates": [
                 {"sample_index": c.sample_index, "metric_value": c.metric_value}
                 for c in det.candidates[:3]
@@ -230,4 +239,17 @@ class TargetController:
             "tx_trigger_time_s": None,
             "timestamp_monotonic_s": time.monotonic(),
         }
+        print(
+            f"[Target] send_local_detection_report cycle={payload['cycle_id']} "
+            f"onset_s={payload['toa_time_offset_s']} quality={payload['quality_score']} "
+            f"accepted={payload['accepted']} candidates={len(det.candidates)}"
+        )
         self.messaging.send_detection_report(payload)
+
+    def _qm_to_dict(self, qm):
+        if qm is None:
+            return {}
+        try:
+            return asdict(qm)
+        except Exception:
+            return {}

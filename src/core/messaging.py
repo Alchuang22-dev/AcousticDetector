@@ -36,6 +36,7 @@ class MessagingClient:
             srv.bind((self.host, self.port))
             srv.listen(1)
             self.sock = srv
+            print(f"[Messaging] server listening on {self.host}:{self.port}")
 
             def accept_loop():
                 while self._running:
@@ -53,9 +54,11 @@ class MessagingClient:
                 cli.connect((self.host, self.port))
             except OSError:
                 # 目标未监听时保持未连接状态
+                print(f"[Messaging] client connect failed to {self.host}:{self.port}")
                 return
             self.sock = cli
             self._conn = cli
+            print(f"[Messaging] client connected to {self.host}:{self.port}")
             threading.Thread(target=self._receive_from_socket, args=(cli,), daemon=True).start()
 
     def send_json(self, data: dict) -> None:
@@ -64,6 +67,8 @@ class MessagingClient:
         if not self.sock and not self._conn:
             print("[Messaging] send_json skipped: no connection")
             return
+        msg_type = data.get("type", "unknown")
+        print(f"[Messaging] send_json type={msg_type} target={self.host}:{self.port}")
         payload = json.dumps(data).encode("utf-8") + b"\n"
         target = self._conn if self._conn is not None else self.sock
         if target is None:
@@ -148,6 +153,7 @@ class MessagingClient:
                     continue
                 try:
                     data = json.loads(line.decode("utf-8"))
+                    print(f"[Messaging] recv type={data.get('type')}")
                     if self.on_message:
                         self.on_message(data)
                 except json.JSONDecodeError:

@@ -38,7 +38,12 @@ class AudioIO:
             return
         if getattr(self, "_sd", None) is None:
             raise RuntimeError("sounddevice not available; cannot play audio")
-        print(f"[AudioIO] play_blocking len={len(samples)} sr={self.cfg.sample_rate} dev_play={self.cfg.playback_device}")
+        peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+        rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
+        print(
+            f"[AudioIO] play_blocking len={len(samples)} sr={self.cfg.sample_rate} "
+            f"dev_play={self.cfg.playback_device} peak={peak:.4f} rms={rms:.4f}"
+        )
         # Ensure correct channel shape
         if samples.ndim == 1 and self.cfg.channels == 2:
             samples = np.column_stack([samples, samples])
@@ -56,6 +61,10 @@ class AudioIO:
             raise RuntimeError("sounddevice not available; cannot record audio")
         frames = int(duration_s * self.cfg.sample_rate)
         import time
+        print(
+            f"[AudioIO] record_blocking start dur={duration_s:.3f}s frames={frames} "
+            f"sr={self.cfg.sample_rate} dev_rec={self.cfg.record_device} ch={self.cfg.channels}"
+        )
         # warm-up: discard a short pre-record on first call to avoid device wake-up gap
         if not getattr(self, "_warmed", False):
             warm_frames = min(frames, int(0.1 * self.cfg.sample_rate))
@@ -80,6 +89,10 @@ class AudioIO:
         )
         self._sd.wait()
         samples = recorded.flatten().astype(np.float32)
+        print(
+            f"[AudioIO] record_blocking done len={len(samples)} "
+            f"peak={np.max(np.abs(samples)) if len(samples) else 0:.6f}"
+        )
         return RawRecording(
             samples=samples,
             sample_rate=self.cfg.sample_rate,

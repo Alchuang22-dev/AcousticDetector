@@ -5,6 +5,7 @@ import csv
 import socket
 import time
 from typing import List
+from dataclasses import asdict
 
 from PySide6 import QtCore
 
@@ -63,6 +64,7 @@ class AnchorController:
         self.messaging.port = port
         self.messaging.start()
         self.ui.set_connection_status("listening")
+        print(f"[Anchor] start_messaging host={host} port={port}")
         self.update_local_ips()
         # send initial schedule if connected
         self.send_cycle_schedule()
@@ -90,6 +92,11 @@ class AnchorController:
         if not self.messaging.is_connected():
             print("[Anchor] skip measurement: not connected")
             return
+        print(
+            f"[Anchor] run_single_measurement cycle={self.session_state.current_cycle_id} "
+            f"sr={self.pipeline.audio_cfg.sample_rate} "
+            f"play_dev={self.pipeline.audio_cfg.playback_device} rec_dev={self.pipeline.audio_cfg.record_device}"
+        )
         self.session_state.mark_failed_if_overdue(time.monotonic())
         self.apply_ui_settings()
         bw = self.pipeline.beacon_waveform
@@ -112,6 +119,8 @@ class AnchorController:
                 self.messaging.send_ranging_result(result)
             else:
                 print(f"[Anchor] low quality result={result.quality}, distance={result.distance_m}")
+        else:
+            print("[Anchor] pipeline returned no ranging result")
         rec = self.pipeline.last_recording
         if rec:
             self.ui.update_rx_info(
@@ -243,6 +252,10 @@ class AnchorController:
         cs.deadline_monotonic = time.monotonic() + emit_msg.emit_after_ms / 1000.0 + 0.1
         self.session_state.current_cycle_id = cid
         self.messaging.send_cycle_messages(start_msg, emit_msg)
+        print(
+            f"[Anchor] send_cycle_schedule cid={cid} emit_after_ms={emit_msg.emit_after_ms} "
+            f"session={self.session_state.session_id}"
+        )
         self.ui.set_cycle_status(cid, cs.status)
 
     # === Detection fusion === #
@@ -263,7 +276,7 @@ class AnchorController:
             "algorithm": self.pipeline.ranging_algorithm.name,
             "quality_score": det.quality_score,
             "accepted": True,
-            "quality_metrics": det.meta.get("quality_metrics", {}),
+            "quality_metrics": self._qm_to_dict(det.meta.get("quality_metrics")),
             "candidates": [
                 {"sample_index": c.sample_index, "metric_value": c.metric_value}
                 for c in det.candidates[:3]
@@ -272,6 +285,11 @@ class AnchorController:
             "tx_trigger_time_s": None,
             "timestamp_monotonic_s": time.monotonic(),
         }
+        print(
+            f"[Anchor] send_local_detection_report cycle={payload['cycle_id']} "
+            f"onset_s={payload['toa_time_offset_s']} quality={payload['quality_score']} "
+            f"accepted={payload['accepted']} candidates={len(det.candidates)}"
+        )
         self.messaging.send_detection_report(payload)
 
     def handle_remote_detection(self, payload: dict) -> None:
@@ -375,3 +393,11 @@ class AnchorController:
             pix = self._render_waveform_pixmap(rx_samples, rx_sr, "RX")
             if pix:
                 self.ui.update_rx_waveform(pix)
+
+    def _qm_to_dict(self, qm):
+        if qm is None:
+            return {}
+        try:
+            return asdict(qm)
+        except Exception:
+            return {}
