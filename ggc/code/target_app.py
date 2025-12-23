@@ -31,15 +31,12 @@ class TargetApp:
         self.is_looping = False
         self.stop_event = threading.Event()
         
-        # --- 调试数据 ---
         self.session_audio = []
         
-        # --- 信号准备 ---
         self.chirp_own = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
         self.chirp_anchor = dsp_utils.generate_chirp(config.ANCHOR_F_START, config.ANCHOR_F_END)
         
         self._setup_ui()
-        
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         
     def _setup_ui(self):
@@ -69,7 +66,6 @@ class TargetApp:
         self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 16, "bold"), foreground="green")
         self.result_label.pack(pady=5)
         
-        # --- 绘图区域 ---
         plot_frame = ttk.LabelFrame(frame, text="Received Signal Correlation (Anchor Detection)", padding="5")
         plot_frame.pack(fill=tk.BOTH, expand=True, pady=5)
         
@@ -78,7 +74,7 @@ class TargetApp:
         self.ax.set_title("Correlation with Anchor Chirp")
         self.ax.set_xlabel("Sample Index")
         self.ax.set_ylabel("Amplitude")
-        self.line, = self.ax.plot([], [], 'b-') # 蓝色线
+        self.line, = self.ax.plot([], [], 'b-') 
         
         self.canvas = FigureCanvasTkAgg(self.fig, master=plot_frame)
         self.canvas.draw()
@@ -92,42 +88,24 @@ class TargetApp:
         self.log_text.see(tk.END)
 
     def update_plot(self, audio_data):
-        """
-        更新绘图界面：显示接收到的信号频谱。
-        Target 端只关注 Anchor 发送的频率范围。
-        :param audio_data: 原始录音数据 (List or Numpy Array)
-        """
         if audio_data is None or len(audio_data) == 0:
             return
-
         try:
-            # 1. 计算频谱，并只保留 Anchor 频率段 (ANCHOR_F_START ~ ANCHOR_F_END)
             freqs, mag = SpectrumFilter.calculate_masked_spectrum(
                 audio_data, 
                 config.SAMPLE_RATE, 
                 config.ANCHOR_F_START, 
                 config.ANCHOR_F_END
             )
-
-            # 2. 清除上一帧图像
             self.ax.clear()
-
-            # 3. 绘制频谱 (使用不同的颜色区分)
             self.ax.plot(freqs, mag, color='#e05a2b', linewidth=1.2)
-
-            # 4. 设置图表样式
             self.ax.set_title("Target View: Received Spectrum (Anchor Band)", fontsize=10)
             self.ax.set_xlabel("Frequency (Hz)", fontsize=8)
             self.ax.set_ylabel("Magnitude", fontsize=8)
             self.ax.grid(True, linestyle='--', alpha=0.6)
-
-            # 5. 固定坐标轴范围
             self.ax.set_xlim(0, config.SAMPLE_RATE / 2)
-            self.ax.set_ylim(0, 5000) # 根据实际信号强度调整
-
-            # 6. 刷新画布
+            self.ax.set_ylim(0, 5000) 
             self.canvas.draw()
-
         except Exception as e:
             print(f"[Target] Plot error: {e}")
 
@@ -168,29 +146,35 @@ class TargetApp:
             if not self.comm.wait_for_server_ready(): return False
             self.comm.send_ready()
             
-            # 2. Record & Play
+            # 2. Record & Play (改进版)
             rec_samples = int(config.RECORD_DURATION * config.SAMPLE_RATE)
-            recording = sd.rec(rec_samples, samplerate=config.SAMPLE_RATE, channels=1, dtype='float64')
             
+            # 使用 float32, non-blocking
+            recording = sd.rec(rec_samples, samplerate=config.SAMPLE_RATE, channels=1, dtype='float32', blocking=False)
+            
+            # 关键：Target 必须等待一段时间再播放 (1.5s)
             time.sleep(config.TARGET_WAIT_TIME)
-            chirp_to_play = self.chirp_own * config.PLAY_GAIN 
-            sd.play(chirp_to_play, config.SAMPLE_RATE)
-            sd.wait()
-            sd.wait()
+            
+            # 播放回复信号
+            chirp_to_play = self.chirp_own.astype(np.float32) * config.PLAY_GAIN 
+            sd.play(chirp_to_play, config.SAMPLE_RATE, blocking=False)
+            
+            # 计算剩余录音时间并等待
+            # 这样保证录音完整进行，不会因为播放完了就停止
+            remaining_time = config.RECORD_DURATION - config.TARGET_WAIT_TIME
+            if remaining_time > 0:
+                time.sleep(remaining_time)
+            
+            sd.stop()
             
             audio_data = recording.flatten()
-            
-            # --- 调试功能 1: 保存录音 ---
             self.session_audio.append(audio_data)
             
             # 3. Process
             t_anchor = dsp_utils.find_signal_start_time(audio_data, self.chirp_anchor)
             t_own = dsp_utils.find_signal_start_time(audio_data, self.chirp_own)
             
-            # --- 调试功能 2: 更新图表 ---
-            # 只计算与 Anchor 信号的互相关
-            corr_display = signal.correlate(audio_data, self.chirp_anchor, mode='valid')
-            corr_display = np.abs(corr_display)
+            # 更新图表 (传入原始数据)
             self.root.after(0, lambda: self.update_plot(audio_data))
             
             delta_target = t_own - t_anchor
@@ -213,19 +197,16 @@ class TargetApp:
         self.is_looping = False
         self.stop_event.set()
         self.log("Saving session audio...")
-        
         if self.session_audio:
             try:
                 full_signal = np.concatenate(self.session_audio)
                 save_dir = "recordings"
-                if not os.path.exists(save_dir):
-                    os.makedirs(save_dir)
+                if not os.path.exists(save_dir): os.makedirs(save_dir)
                 filename = f"{save_dir}/target_session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.wav"
-                wavfile.write(filename, config.SAMPLE_RATE, full_signal.astype(np.float32))
+                wavfile.write(filename, config.SAMPLE_RATE, full_signal)
                 print(f"Audio saved to {filename}")
             except Exception as e:
                 print(f"Failed to save audio: {e}")
-        
         self.comm.close()
         self.root.destroy()
 
