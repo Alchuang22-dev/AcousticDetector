@@ -51,6 +51,13 @@ class TargetLogic:
             logger.info(f"Connected to Anchor at {ip}")
             return True
         return False
+    
+    def _regenerate_signal(self):
+        """重新生成所有信号 (Chirp + Orthogonal)"""
+        logger.info(f"Regenerating Signals: {self.cfg.F_START}-{self.cfg.F_END}Hz")
+        # [Fix] 关键！重新生成正交信号，否则 Target 还是发旧频率
+        self.sig_anchor, self.sig_target = self.processor.generate_orthogonal_signals()
+        self.chirp = self.processor.generate_chirp()
 
     def disconnect(self):
         self.running = False
@@ -92,9 +99,22 @@ class TargetLogic:
 
                 # === 处理配置指令 ===
                 if msg.get('cmd') == 'CONFIG':
+                    regen = False
                     if 'reply_delay' in msg:
                         self.reply_delay = float(msg['reply_delay'])
-                        logger.info(f"Synced delay from Anchor: {self.reply_delay}s")
+                    
+                    # [Fix] 解析频率参数
+                    if 'f_start' in msg:
+                        self.cfg.F_START = float(msg['f_start'])
+                        regen = True
+                    if 'f_end' in msg:
+                        self.cfg.F_END = float(msg['f_end'])
+                        regen = True
+                        
+                    if regen:
+                        self._regenerate_signal()
+                        
+                    logger.info(f"Synced Config: Delay={self.reply_delay}s Freq={self.cfg.F_START}-{self.cfg.F_END}")
                     continue
 
                 # === 处理测距指令 ===
@@ -112,14 +132,14 @@ class TargetLogic:
                     t_tx = time.monotonic()
                     logger.info(f"[TimeSlot] TX Reply at {t_tx:.4f}s (Delay={self.reply_delay}s)")
                     # 3. 播放 Target 信号 (Down-Chirp)
-                    self.audio.play_signal(self.sig_target)
+                    self.audio.play_pulse(self.sig_target)
                     
                     # 4. 回溯录音
                     # 我们需要捞取过去的数据，包含:
                     # [Anchor到达] ... [ReplyDelay] ... [Self发送]
                     # 录音长度 = Delay + 0.2s(Anchor提前量) + 0.1s(Self余量)
                     duration_to_fetch = self.reply_delay + 0.3
-                    recording = self.audio.get_latest_recording(duration_to_fetch)
+                    recording = self.audio.get_history(duration_to_fetch)
                     
                     # --- 诊断 ---
                     q_report = self.processor.analyze_signal_quality(recording, self.cfg.SAMPLE_RATE)

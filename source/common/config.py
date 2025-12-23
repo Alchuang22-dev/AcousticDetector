@@ -2,7 +2,7 @@
 
 class SystemConfig:
     # --- 声学参数 ---
-    SAMPLE_RATE = 44100       # 采样率 (Hz)
+    SAMPLE_RATE = 48000       # 采样率 (Hz)
     SOUND_SPEED = 34300.0     # 声速 (cm/s), 可根据温度校准
     
     # --- 信号参数 ---
