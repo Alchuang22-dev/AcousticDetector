@@ -157,7 +157,7 @@ class AudioEngine:
             in_rms = np.sqrt(np.mean(mono_input**2))
             out_rms = np.sqrt(np.mean(outdata[:, 0]**2)) if len(self.tx_buffer) > 0 else 0
             
-            print(f"[AudioHW Monitor] In-RMS: {in_rms:.4f} | Out-Active: {'YES' if out_rms > 0 else 'NO'}")
+            # print(f"[AudioHW Monitor] In-RMS: {in_rms:.4f} | Out-Active: {'YES' if out_rms > 0 else 'NO'}")
             
             self.last_log_time = time.time()
             self.debug_frame_count = 0

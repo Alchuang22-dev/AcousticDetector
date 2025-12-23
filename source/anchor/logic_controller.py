@@ -28,7 +28,11 @@ class AnchorLogic:
         self.audio.start()
         
         # 动态参数
-        self.peak_threshold = 0.3 # 默认阈值 30%
+        self.peak_threshold = 0.1 # 调低阈值以适应高频衰减
+        
+        # [Fix] 状态机与变量初始化
+        self.state = "INIT_RANGING" 
+        self.last_dist = 0.0
         
         self._regenerate_signal()
         
@@ -36,23 +40,10 @@ class AnchorLogic:
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
         
-        # 生成正交信号
-        self.sig_anchor, self.sig_target = self.processor.generate_orthogonal_signals()
-        
-        # 状态机
-        self.state = "INIT_RANGING" # INIT_RANGING -> TRACKING
-        self.last_dist = 0.0
-        self.target_slot_delay = 0.1 # 动态调整的 Slot 时间
-
     def _regenerate_signal(self):
-        """[Fix] 当频率配置改变时，重新生成所有相关信号"""
+        """当频率配置改变时，重新生成所有相关信号"""
         logger.info(f"Regenerating Signals: {self.cfg.F_START}-{self.cfg.F_END}Hz")
-            
-        # 1. 重新生成正交信号 (这是 Loop 中实际使用的)
         self.sig_anchor, self.sig_target = self.processor.generate_orthogonal_signals()
-            
-        # 2. 重新生成基础 Chirp (兼容旧逻辑，虽然后续可能用不到)
-        self.chirp = self.processor.generate_chirp()
 
     def _on_target_connect(self, conn, addr):
         self.is_connected = True
@@ -68,13 +59,14 @@ class AnchorLogic:
         self.running = False
 
     def get_health_status(self):
+        """[Fix] 补回缺失的健康检查方法"""
         try:
-            # 简单检查 AudioEngine 状态
             return {
                 "audio_ok": self.audio.running,
                 "net_port": self.cfg.DEFAULT_PORT
             }
         except Exception as e:
+            logger.error(f"Health Check Error: {e}")
             return {"audio_ok": False}
 
     def update_config(self, new_cfg):
@@ -104,8 +96,8 @@ class AnchorLogic:
             logger.error(f"Config Update Failed: {e}")
 
     def _loop(self):
-        """Anchor 主循环 (修复可视化切片 + 优化回溯窗口)"""
-        logger.info("Anchor Loop Started with Diagnostics")
+        """Anchor 主循环 (标准 TWR + 频分复用 + 调试日志)"""
+        logger.info("Anchor Loop Started (TWR Mode)")
         
         while True:
             if not self.running or not self.is_connected:
@@ -113,12 +105,10 @@ class AnchorLogic:
                 continue
             
             try:
-                # === 阶段 1: 粗测距 ===
                 if self.state == "INIT_RANGING":
-                    # T0: 开始
+                    # 1. 协商配置
+                    target_delay = self.cfg.TARGET_DELAY 
                     
-                    target_delay = 0.5
-                    # 发送配置
                     self.net.send_to_target({
                         "cmd": "CONFIG", 
                         "mode": "CHIRP", 
@@ -126,119 +116,87 @@ class AnchorLogic:
                         "f_start": self.cfg.F_START,
                         "f_end": self.cfg.F_END
                     })
+                    time.sleep(0.05) # 防粘包
+                    
+                    # 2. 发送开始指令
                     self.net.send_to_target({"cmd": "START_RANGING"})
                     
-                    # T1: 发送时刻
-                    t1_tx = time.monotonic()
-                    logger.info(f"[TimeSlot] TX Triggered at {t1_tx:.4f}s")
+                    # 3. 播放 Anchor 信号 (低频段)
+                    self.audio.play_pulse(self.sig_anchor * 0.8) # 适当提高 Anchor 音量
                     
-                    # 播放信号 (音量 0.5 防止削波)
-                    self.audio.play_pulse(self.sig_anchor * 0.5)
-                    
-                    # [Fix 1] 增加等待时间，防止 tA1 落在缓冲区边缘
-                    # 之前是 +0.3，现在 +0.5，保证录音包含完整的发射过程
-                    wait_time = target_delay + 0.5
+                    # 4. 等待录音
+                    # 时长 = target_delay + 信号时长 + 传播余量
+                    wait_time = target_delay + 0.3
                     time.sleep(wait_time)
                     
-                    # T2: 录音回溯时刻
-                    t2_rx = time.monotonic()
-                    # 回溯时长也要相应增加
-                    recording = self.audio.get_history(duration=wait_time + 0.5)
+                    # 5. 获取录音
+                    raw_recording = self.audio.get_history(duration=wait_time + 0.2)
                     
-                    logger.info(f"[TimeSlot] RX Fetch at {t2_rx:.4f}s (Fetched {len(recording)} samples)")
+                    # === DSP: 提取 Anchor 端的 2 个时间戳 ===
+                    
+                    # A. 寻找 Self (Anchor频段: T_A_Tx)
+                    rec_self_band = self.processor.apply_filter(raw_recording, mode='anchor')
+                    idx_a_tx, amp_a_tx = self.processor.find_peak(rec_self_band, self.sig_anchor, min_delay_sec=0.01)
 
-                    # --- DSP 处理 ---
-                    # 1. 带通滤波 (滤除 161Hz 削波噪声)
-                    clean_recording = self.processor.apply_filter(recording)
-                    
-                    # 2. 频谱分析 & 可视化修复
-                    q_report = self.processor.analyze_signal_quality(clean_recording, self.cfg.SAMPLE_RATE)
-                    print(self.processor.render_ascii_spectrum(q_report))
-                    
-                    freqs = q_report['freqs']
-                    mags = q_report['spectrum_mag']
-                    
-                    # [Fix 2] 可视化降采样：不要只切前300个，而是均匀抽样
-                    # 这样前端就能看到完整的 0-24kHz 频谱，而不是只看到低频
-                    if len(mags) > 300:
-                        step = len(mags) // 300
-                        viz_mags = mags[::step]
-                        viz_freqs = freqs[::step]
-                    else:
-                        viz_mags = mags
-                        viz_freqs = freqs
-                        
-                    self.emit('spectrum_update', {
-                        'freqs': viz_freqs.tolist(),
-                        'mags': viz_mags.tolist()
-                    })
-                    
-                    # --- 互相关计算 ---
-                    valid = False
-                    delta_time_a = 0
-                    
-                    # A. 寻找自听峰 (Region A)
-                    corr_self = self.processor.calculate_correlation(clean_recording, self.sig_anchor)
-                    abs_self = np.abs(corr_self)
-                    
-                    # 搜索范围扩大到 0.4s，防止漏掉开头
-                    search_len_a = int(self.cfg.SAMPLE_RATE * 0.4)
-                    if search_len_a > len(abs_self): search_len_a = len(abs_self)
-                    
-                    region_a = abs_self[:search_len_a]
-                    peaks_a, _ = signal.find_peaks(region_a, height=np.max(region_a)*0.3, distance=1000)
-                    
-                    # B. 寻找 Target 回声 (Region B)
-                    corr_remote = self.processor.calculate_correlation(clean_recording, self.sig_target)
-                    abs_remote = np.abs(corr_remote)
-                    
-                    split_idx = int(self.cfg.SAMPLE_RATE * (target_delay * 0.8))
-                    
-                    peaks_b_global = []
-                    if split_idx < len(abs_remote):
-                        region_b = abs_remote[split_idx:]
-                        # 动态阈值
-                        thresh_b = max(0.5, np.max(region_b) * self.peak_threshold)
-                        peaks_b_local, _ = signal.find_peaks(region_b, height=thresh_b, distance=1000)
-                        peaks_b_global = [p + split_idx for p in peaks_b_local]
-                        
-                    if len(peaks_a) > 0 and len(peaks_b_global) > 0:
-                        idx_a1 = peaks_a[np.argmax(region_a[peaks_a])]
-                        idx_a3 = peaks_b_global[np.argmax(abs_remote[peaks_b_global])]
-                        
-                        delta_samples = idx_a3 - idx_a1
-                        delta_time_a = self.processor.sample_to_time(delta_samples)
-                        valid = True
-                        
-                        logger.info(f"Anchor Locked: tA1={idx_a1} tA3={idx_a3} (Ortho+Window)")
-                        
-                        # 如果 tA1 太小，说明我们切到了信号边缘，需要警告
-                        if idx_a1 < 100:
-                            logger.warning(f"⚠️ Warning: tA1={idx_a1} is too close to start! Latency measurement may be inaccurate.")
+                    # B. 寻找 Target (Target频段: T_A_Rx)
+                    rec_target_band = self.processor.apply_filter(raw_recording, mode='target')
+                    idx_a_rx, amp_a_rx = self.processor.find_peak(rec_target_band, self.sig_target, min_delay_sec=target_delay-0.1)
 
-                    # 更新波形 (降采样以提高 UI 性能)
-                    vis_wave = clean_recording[::50].tolist()
+                    # [Debug Log] 打印信号强度，方便调试
+                    logger.info(f"[DSP Debug] SelfAmp={amp_a_tx:.3f} RemAmp={amp_a_rx:.3f} (Thresh={self.peak_threshold})")
+
+                    # 阈值判断
+                    if amp_a_tx < self.peak_threshold: idx_a_tx = None
+                    if amp_a_rx < self.peak_threshold: idx_a_rx = None
+
+                    # 6. 推送可视化数据
+                    vis_wave = raw_recording[::50].tolist() 
                     self.emit('waveform_update', {'data': vis_wave})
-                    
-                    if not valid:
-                         msg = "Miss. Waiting for signal..."
-                         logger.warning(msg)
-                         self.emit('result_update', {'valid': False, 'msg': msg})
-                         time.sleep(0.1)
-                         continue
 
-                    # 8. 等待 Target 数据
-                    target_data = self.net.recv_json(self.net.client_conn)
-                    
-                    if target_data and 'delta_t' in target_data:
+                    # 频谱图
+                    q_report = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
+                    s_step = max(1, len(q_report['spectrum_mag']) // 200)
+                    self.emit('spectrum_update', {
+                        'freqs': q_report['freqs'][::s_step].tolist(),
+                        'mags': q_report['spectrum_mag'][::s_step].tolist()
+                    })
+
+                    # 7. 等待 Target 数据 (Delta B)
+                    target_data = None
+                    try:
+                        self.net.client_conn.settimeout(2.0)
+                        target_data = self.net.recv_json(self.net.client_conn)
+                        self.net.client_conn.settimeout(None)
+                    except Exception as e:
+                        logger.warning(f"Target Timeout: {e}")
+
+                    # 8. 最终计算
+                    if idx_a_tx is not None and idx_a_rx is not None and \
+                       target_data and 'delta_t' in target_data:
+                        
+                        # Delta A = T_Rx - T_Tx (Anchor侧声学持有时间)
+                        delta_samples_a = idx_a_rx - idx_a_tx
+                        delta_time_a = self.processor.sample_to_time(delta_samples_a)
+                        
+                        # Delta B (Target侧声学持有时间)
                         delta_time_b = float(target_data['delta_t'])
-                        dist_cm = (self.cfg.SOUND_SPEED / 2.0) * abs(delta_time_a - delta_time_b)
+                        
+                        # TWR 公式: TOF = (Delta_A - Delta_B) / 2
+                        tof = (delta_time_a - delta_time_b) / 2.0
+                        dist_cm = self.cfg.SOUND_SPEED * tof
+                        
+                        # 微调校准
+                        dist_cm -= self.cfg.DISTANCE_OFFSET_CM 
+                        if dist_cm < 0: dist_cm = 0
+                        
+                        logger.info(f"TWR: ΔTa={delta_time_a*1000:.1f}ms ΔTb={delta_time_b*1000:.1f}ms -> Dist={dist_cm:.1f}cm")
                         
                         res = {
                             'valid': True,
                             'distance': round(dist_cm, 2),
                             'delta_a': round(delta_time_a * 1000, 2),
                             'delta_b': round(delta_time_b * 1000, 2),
+                            'ts_info': f"Amp:{amp_a_tx:.2f}/{amp_a_rx:.2f}", 
                             'timestamp': datetime.now().strftime("%H:%M:%S")
                         }
                         self.emit('result_update', res)
@@ -246,16 +204,17 @@ class AnchorLogic:
                         
                         self.last_dist = dist_cm
                     else:
-                        logger.warning("Waiting for Target data...")
+                        logger.warning("Ranging Failed: Signal Weak or Missed")
+                        self.emit('result_update', {'valid': False, 'msg': 'Signal Low'})
 
                 elif self.state == "TRACKING":
                     pass
 
-                time.sleep(0.05)
+                # 循环间隔 (可根据需要缩短)
+                time.sleep(0.5) 
 
             except Exception as e:
                 logger.error(f"Loop Error: {e}")
                 import traceback
                 traceback.print_exc()
-                self.state = "INIT_RANGING"
                 time.sleep(1.0)

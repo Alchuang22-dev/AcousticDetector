@@ -162,8 +162,20 @@
         if(data.valid) {
             document.getElementById('currentDist').innerText = data.distance;
             const row = document.getElementById('historyTableBody').insertRow(0);
-            row.innerHTML = `<td>${data.timestamp}</td><td style="color:#69f0ae;font-weight:bold">${data.distance}</td><td>${data.delta_a}</td><td>${data.delta_b}</td>`;
-            if(document.getElementById('historyTableBody').rows.length > 10) document.getElementById('historyTableBody').deleteRow(10);
+            
+            // 格式化显示
+            const tsInfo = data.ts_info || '--';
+            
+            row.innerHTML = `
+                <td>${data.timestamp}</td>
+                <td style="color:#69f0ae;font-weight:bold">${data.distance}</td>
+                <td>${data.delta_a}</td>
+                <td>${data.delta_b}</td>
+                <td style="font-size:10px; color:#888">${tsInfo}</td>
+            `;
+            
+            if(document.getElementById('historyTableBody').rows.length > 10) 
+                document.getElementById('historyTableBody').deleteRow(10);
         } else {
             addLog(`Ranging failed: ${data.msg}`, 'warn');
         }
