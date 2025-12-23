@@ -7,12 +7,12 @@ RECORD_DURATION = 3.0    # 录音总时长 (Matlab: T * 6 = 3.0)
 
 # 频率设置 (参考 Matlab 示例，分为两个频段避免干扰)
 # Anchor: 8k - 10k
-ANCHOR_F_START = 8000
-ANCHOR_F_END = 10000
+ANCHOR_F_START = 2000
+ANCHOR_F_END = 4000
 
 # Target: 12k - 14k
-TARGET_F_START = 12000
-TARGET_F_END = 14000
+TARGET_F_START = 6000
+TARGET_F_END = 8000
 
 # Timing
 # Target 在开始录音后，等待多久才播放声音

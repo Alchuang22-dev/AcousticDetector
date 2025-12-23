@@ -15,6 +15,7 @@ import matplotlib
 matplotlib.use("TkAgg")
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from comms import SpectrumFilter
 
 import config
 import dsp_utils
@@ -87,17 +88,48 @@ class AnchorApp:
         self.log_text.insert(tk.END, msg + "\n")
         self.log_text.see(tk.END)
 
-    def update_plot(self, correlation_data):
-        """在主线程更新图表"""
-        # 简单降采样以提高绘图性能
-        step = max(1, len(correlation_data) // 2000)
-        y_data = correlation_data[::step]
-        x_data = np.arange(len(y_data)) * step
-        
-        self.line.set_data(x_data, y_data)
-        self.ax.set_xlim(0, len(correlation_data))
-        self.ax.set_ylim(0, np.max(correlation_data) * 1.1 + 0.01)
-        self.canvas.draw()
+    def update_plot(self, audio_data):
+        """
+        更新绘图界面：显示接收到的信号频谱。
+        Anchor 端只关注 Target 回复的频率范围。
+        :param audio_data: 原始录音数据 (List or Numpy Array)
+        """
+        if audio_data is None or len(audio_data) == 0:
+            return
+
+        try:
+            # 1. 计算频谱，并只保留 Target 频率段 (TARGET_F_START ~ TARGET_F_END)
+            # 这样可以过滤掉 Anchor 自己发出的声音干扰
+            freqs, mag = SpectrumFilter.calculate_masked_spectrum(
+                audio_data, 
+                config.SAMPLE_RATE, 
+                config.TARGET_F_START, 
+                config.TARGET_F_END
+            )
+
+            # 2. 清除上一帧图像
+            self.ax.clear()
+
+            # 3. 绘制频谱
+            self.ax.plot(freqs, mag, color='#007acc', linewidth=1.2)
+
+            # 4. 设置图表样式
+            self.ax.set_title("Anchor View: Received Spectrum (Target Band)", fontsize=10)
+            self.ax.set_xlabel("Frequency (Hz)", fontsize=8)
+            self.ax.set_ylabel("Magnitude", fontsize=8)
+            self.ax.grid(True, linestyle='--', alpha=0.6)
+
+            # 5. 固定坐标轴范围，防止画面跳动
+            # X轴：显示 0 到 采样率的一半
+            self.ax.set_xlim(0, config.SAMPLE_RATE / 2)
+            # Y轴：根据实际情况调整，如果信号太强或太弱，可以调整这个 5000
+            self.ax.set_ylim(0, 5000) 
+
+            # 6. 刷新画布
+            self.canvas.draw()
+
+        except Exception as e:
+            print(f"[Anchor] Plot error: {e}")
 
     def toggle_beacon(self):
         self.beacon_active = not self.beacon_active
@@ -159,7 +191,7 @@ class AnchorApp:
             corr_display = signal.correlate(audio_data, self.chirp_target, mode='valid')
             corr_display = np.abs(corr_display)
             # 调度到主线程绘图
-            self.root.after(0, lambda: self.update_plot(corr_display))
+            self.root.after(0, lambda: self.update_plot(audio_data)) 
 
             delta_anchor = t_target - t_own
             

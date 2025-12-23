@@ -15,6 +15,7 @@ import matplotlib
 matplotlib.use("TkAgg")
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from comms import SpectrumFilter
 
 import config
 import dsp_utils
@@ -90,15 +91,45 @@ class TargetApp:
         self.log_text.insert(tk.END, msg + "\n")
         self.log_text.see(tk.END)
 
-    def update_plot(self, correlation_data):
-        step = max(1, len(correlation_data) // 2000)
-        y_data = correlation_data[::step]
-        x_data = np.arange(len(y_data)) * step
-        
-        self.line.set_data(x_data, y_data)
-        self.ax.set_xlim(0, len(correlation_data))
-        self.ax.set_ylim(0, np.max(correlation_data) * 1.1 + 0.01)
-        self.canvas.draw()
+    def update_plot(self, audio_data):
+        """
+        更新绘图界面：显示接收到的信号频谱。
+        Target 端只关注 Anchor 发送的频率范围。
+        :param audio_data: 原始录音数据 (List or Numpy Array)
+        """
+        if audio_data is None or len(audio_data) == 0:
+            return
+
+        try:
+            # 1. 计算频谱，并只保留 Anchor 频率段 (ANCHOR_F_START ~ ANCHOR_F_END)
+            freqs, mag = SpectrumFilter.calculate_masked_spectrum(
+                audio_data, 
+                config.SAMPLE_RATE, 
+                config.ANCHOR_F_START, 
+                config.ANCHOR_F_END
+            )
+
+            # 2. 清除上一帧图像
+            self.ax.clear()
+
+            # 3. 绘制频谱 (使用不同的颜色区分)
+            self.ax.plot(freqs, mag, color='#e05a2b', linewidth=1.2)
+
+            # 4. 设置图表样式
+            self.ax.set_title("Target View: Received Spectrum (Anchor Band)", fontsize=10)
+            self.ax.set_xlabel("Frequency (Hz)", fontsize=8)
+            self.ax.set_ylabel("Magnitude", fontsize=8)
+            self.ax.grid(True, linestyle='--', alpha=0.6)
+
+            # 5. 固定坐标轴范围
+            self.ax.set_xlim(0, config.SAMPLE_RATE / 2)
+            self.ax.set_ylim(0, 5000) # 根据实际信号强度调整
+
+            # 6. 刷新画布
+            self.canvas.draw()
+
+        except Exception as e:
+            print(f"[Target] Plot error: {e}")
 
     def connect_anchor(self):
         ip = self.ip_entry.get()
@@ -160,7 +191,7 @@ class TargetApp:
             # 只计算与 Anchor 信号的互相关
             corr_display = signal.correlate(audio_data, self.chirp_anchor, mode='valid')
             corr_display = np.abs(corr_display)
-            self.root.after(0, lambda: self.update_plot(corr_display))
+            self.root.after(0, lambda: self.update_plot(audio_data))
             
             delta_target = t_own - t_anchor
             

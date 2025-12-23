@@ -1,7 +1,45 @@
 # comms.py
 import socket
+import numpy as np # 需要安装 numpy: pip install numpy
 import config
 
+# ==========================================
+# 新增：频谱处理工具类 (用于单机测试分离视觉信号)
+# ==========================================
+class SpectrumFilter:
+    @staticmethod
+    def calculate_masked_spectrum(audio_data, fs, f_start, f_end):
+        """
+        计算音频数据的频谱，并只保留 [f_start, f_end] 频段的幅值。
+        其余频段强制置为 0，以便在波形图上只看到对方的信号。
+        """
+        if len(audio_data) == 0:
+            return np.array([]), np.array([])
+
+        # 1. 计算 FFT (实数 FFT)
+        # rfft 返回复数数组，表示频域信息
+        fft_data = np.fft.rfft(audio_data)
+        
+        # 2. 计算对应的频率轴
+        # rfftfreq 返回每个点对应的频率值
+        freqs = np.fft.rfftfreq(len(audio_data), 1.0 / fs)
+        
+        # 3. 计算幅值 (Magnitude)
+        magnitude = np.abs(fft_data)
+        
+        # 4. 创建掩膜 (Mask)
+        # 只保留 f_start 到 f_end 之间的频率，其他设为 False
+        mask = (freqs >= f_start) & (freqs <= f_end)
+        
+        # 5. 应用掩膜
+        # 将不在范围内的频率幅值设为 0
+        masked_magnitude = np.where(mask, magnitude, 0)
+        
+        return freqs, masked_magnitude
+
+# ==========================================
+# 原有的通信类 (保持不变)
+# ==========================================
 class AnchorComms:
     def __init__(self):
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -26,7 +64,6 @@ class AnchorComms:
             return None
 
     def send_ready(self):
-        """步骤1: 发送 Server Ready"""
         if self.conn:
             try:
                 self.conn.sendall(b'Server Ready\n')
@@ -36,7 +73,6 @@ class AnchorComms:
         return False
 
     def wait_for_client_ready(self):
-        """步骤2: 等待 Client Ready"""
         if self.conn:
             try:
                 msg = self.conn.recv(1024).decode().strip()
@@ -46,7 +82,6 @@ class AnchorComms:
         return False
 
     def recv_delta_target(self):
-        """步骤3: 接收 Target 计算的时间差"""
         if self.conn:
             try:
                 data = self.conn.recv(1024).decode().strip()
@@ -56,7 +91,6 @@ class AnchorComms:
         return None
 
     def send_final_distance(self, dist):
-        """(可选) 将最终距离发回给 Target 显示"""
         if self.conn:
             try:
                 self.conn.sendall(f"{dist:.4f}\n".encode())
