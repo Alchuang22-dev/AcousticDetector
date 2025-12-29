@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
-from scipy.signal import correlate
+from scipy.signal import correlate, find_peaks
 
 from .config import (
     ROLE_ANCHOR,
