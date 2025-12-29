@@ -33,21 +33,21 @@ class DetectionWindow:
 class ProcessingConfig:
     # 针对不同角色/模板的期望检测窗口，避免多路径干扰
     anchor_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.20, 0.40)
+        default_factory=lambda: DetectionWindow(0.40, 0.60)
     )
     anchor_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.90, 1.30)
+        default_factory=lambda: DetectionWindow(0.80, 1.20)
     )
     target_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.20, 0.60)
+        default_factory=lambda: DetectionWindow(0.40, 0.60)
     )
     target_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.90, 1.30)
+        default_factory=lambda: DetectionWindow(0.80, 1.20)
     )
     correlation_threshold: float = 8.0   # 归一化互相关 SNR 阈值
     taper_alpha: float = 0.2             # Tukey 窗系数
-    anchor_band: tuple = (6500.0, 8500.0)
-    target_band: tuple = (3500.0, 5500.0)
+    anchor_band: tuple = (7500.0, 8500.0)
+    target_band: tuple = (5500.0, 6500.0)
 
 
 @dataclass
@@ -63,8 +63,8 @@ class NetworkConfig:
     target_listen_port: int = 50001
     target_ip: str = "192.168.1.101"    # 目标设备 IP（锚节点配置）
     anchor_ip: str = "192.168.1.100"    # 锚节点 IP（目标节点配置）
-    start_guard: float = 0.4            # start_round 后锚节点等待时间
-    round_timeout: float = 6.0          # 等待对端结果超时时间
+    start_guard: float = 0.5            # start_round 后锚节点等待时间
+    round_timeout: float = 15.0         # 等待对端结果超时时间
 
 
 @dataclass
