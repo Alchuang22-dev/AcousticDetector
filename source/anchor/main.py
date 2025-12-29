@@ -3,7 +3,7 @@ from flask import Flask, render_template, request, jsonify
 from flask_socketio import SocketIO, emit
 import socket
 from common.logger import setup_logger
-from anchor.logic_controller import AnchorLogic
+from source.anchor.logic_controller_anchor import AnchorLogic
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'secret!'
