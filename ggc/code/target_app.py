@@ -1,12 +1,15 @@
 # target_app.py
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 import threading
 import time
 import numpy as np
 import sounddevice as sd
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import os
+import json
+import datetime
 
 import config
 import dsp_utils
@@ -16,18 +19,21 @@ class TargetApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Target Node (Client)")
-        self.root.geometry("650x700")
+        self.root.geometry("650x750")
         
         self.comm = comms.TargetComms()
-        self.is_looping = False
+        self.is_running_task = False # 统一控制循环标志
         self.stop_event = threading.Event()
+        
+        # 任务模式: 'loop', 'auto_test', 'calibration'
+        self.current_mode = None
+        self.calib_results = [] # 临时存储校准的5次数据
         
         # 1. 准备信号
         self.chirp_own = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
         self.chirp_anchor = dsp_utils.generate_chirp(config.ANCHOR_F_START, config.ANCHOR_F_END)
         
-        # 2. 构建播放缓冲区：Target 需要延迟播放
-        # 前 TARGET_WAIT_TIME 秒是静音，然后才是 Chirp
+        # 2. 构建播放缓冲区
         self.playback_signal = dsp_utils.prepare_playback_signal(
             self.chirp_own * config.PLAY_GAIN, 
             config.RECORD_DURATION, 
@@ -43,24 +49,41 @@ class TargetApp:
         
         ttk.Label(frame, text="Target Node (Client)", font=("Arial", 14, "bold")).pack(pady=5)
         
-        # 连接控制区
+        # --- 连接控制区 ---
         conn_frame = ttk.Labelframe(frame, text="Connection Setup", padding="10")
-        conn_frame.pack(fill=tk.X, pady=10)
+        conn_frame.pack(fill=tk.X, pady=5)
         
         ttk.Label(conn_frame, text="Anchor IP:").pack(side=tk.LEFT)
         self.ip_entry = ttk.Entry(conn_frame, width=15)
-        self.ip_entry.insert(0, "192.168.1.X") # 提示用户输入局域网IP
+        self.ip_entry.insert(0, "192.168.1.X")
         self.ip_entry.pack(side=tk.LEFT, padx=5)
         
         self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self.connect_anchor)
         self.connect_btn.pack(side=tk.LEFT, padx=5)
-        
-        # 控制区
+
+        # --- 实验设置区 ---
+        exp_frame = ttk.Labelframe(frame, text="Settings", padding="10")
+        exp_frame.pack(fill=tk.X, pady=5)
+
+        ttk.Label(exp_frame, text="Real Distance (m):").pack(side=tk.LEFT)
+        self.real_dist_entry = ttk.Entry(exp_frame, width=10)
+        self.real_dist_entry.insert(0, "1.0")
+        self.real_dist_entry.pack(side=tk.LEFT, padx=5)
+
+        # --- 控制区 ---
         ctrl_frame = ttk.Frame(frame)
         ctrl_frame.pack(pady=10)
-        self.loop_btn = ttk.Button(ctrl_frame, text="Ready for Loop", command=self.start_loop, state=tk.DISABLED)
-        self.loop_btn.pack(side=tk.LEFT, padx=5)
-        self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_loop, state=tk.DISABLED)
+        
+        # 1. 校准按钮 (原 Continuous Loop)
+        self.calib_btn = ttk.Button(ctrl_frame, text="Calibration (5x)", command=self.start_calibration, state=tk.DISABLED)
+        self.calib_btn.pack(side=tk.LEFT, padx=5)
+        
+        # 2. 自动测试按钮
+        self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (10x)", command=self.start_auto_test, state=tk.DISABLED)
+        self.auto_btn.pack(side=tk.LEFT, padx=5)
+
+        # 3. 停止按钮
+        self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_task, state=tk.DISABLED)
         self.stop_btn.pack(side=tk.LEFT, padx=5)
         
         self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 20, "bold"), foreground="green")
@@ -86,70 +109,187 @@ class TargetApp:
             self.comm.connect(ip)
             self.log("Connected!")
             self.connect_btn.config(state=tk.DISABLED)
-            self.loop_btn.config(state=tk.NORMAL)
+            self.calib_btn.config(state=tk.NORMAL)
+            self.auto_btn.config(state=tk.NORMAL)
         except Exception as e:
             self.log(f"Connection Failed: {e}")
 
-    def start_loop(self):
-        self.is_looping = True
-        self.stop_event.clear()
-        self.loop_btn.config(state=tk.DISABLED)
-        self.stop_btn.config(state=tk.NORMAL)
-        threading.Thread(target=self._loop_worker, daemon=True).start()
+    def start_calibration(self):
+        """开始校准流程"""
+        try:
+            # 验证输入是否为数字
+            float(self.real_dist_entry.get())
+        except ValueError:
+            messagebox.showerror("Error", "Please enter a valid Real Distance first.")
+            return
 
-    def stop_loop(self):
-        self.is_looping = False
+        self.current_mode = 'calibration'
+        self.calib_results = []
+        self._start_task_thread()
+
+    def start_auto_test(self):
+        """开始自动测试流程"""
+        self.current_mode = 'auto_test'
+        self.test_results = [] # 复用或新建列表
+        self._start_task_thread()
+
+    def _start_task_thread(self):
+        self.is_running_task = True
+        self.stop_event.clear()
+        self.calib_btn.config(state=tk.DISABLED)
+        self.auto_btn.config(state=tk.DISABLED)
+        self.stop_btn.config(state=tk.NORMAL)
+        threading.Thread(target=self._task_worker, daemon=True).start()
+
+    def stop_task(self):
+        self.is_running_task = False
         self.stop_event.set()
 
-    def _loop_worker(self):
-        while self.is_looping and not self.stop_event.is_set():
-            if not self._run_measurement_cycle():
+    def _task_worker(self):
+        """统一的工作线程，根据 current_mode 决定行为"""
+        counter = 0
+        target_count = 0
+        
+        if self.current_mode == 'calibration':
+            target_count = config.CALIBRATION_SAMPLES
+            self.log(f"--- Starting Calibration ({target_count} samples) ---")
+        elif self.current_mode == 'auto_test':
+            target_count = 10
+            self.log(f"--- Starting Auto Test ({target_count} samples) ---")
+
+        while self.is_running_task and not self.stop_event.is_set():
+            dist = self._run_measurement_cycle()
+            
+            if dist is not None:
+                counter += 1
+                
+                if self.current_mode == 'calibration':
+                    self.calib_results.append(dist)
+                    self.log(f"Calib Sample {counter}/{target_count}: {dist:.4f}m")
+                elif self.current_mode == 'auto_test':
+                    self.test_results.append(dist)
+                    self.log(f"Test Sample {counter}/{target_count}: {dist:.4f}m")
+                
+                # 检查是否完成任务
+                if counter >= target_count:
+                    if self.current_mode == 'calibration':
+                        self.process_calibration_data()
+                    elif self.current_mode == 'auto_test':
+                        self.save_auto_test_results()
+                    
+                    self.stop_task()
+                    break
+            else:
                 time.sleep(0.5)
         
-        # 循环结束恢复按钮
-        self.root.after(0, lambda: self.loop_btn.config(state=tk.NORMAL))
-        self.root.after(0, lambda: self.stop_btn.config(state=tk.DISABLED))
+        self.root.after(0, self._reset_buttons)
+
+    def process_calibration_data(self):
+        """处理校准数据：过滤离群值 -> 计算均值 -> 保存"""
+        if not self.calib_results:
+            return
+
+        data = np.array(self.calib_results)
+        median = np.median(data)
+        
+        # 过滤离群值
+        # 保留那些与中位数之差小于阈值的数据
+        valid_mask = np.abs(data - median) < config.CALIBRATION_DIFF_THRESHOLD
+        clean_data = data[valid_mask]
+        
+        self.log(f"Raw: {data}")
+        self.log(f"Filtered (Threshold={config.CALIBRATION_DIFF_THRESHOLD}m): {clean_data}")
+        
+        if len(clean_data) == 0:
+            self.log("Error: All data points were outliers! Try again.")
+            return
+
+        avg_measured = np.mean(clean_data)
+        real_dist = float(self.real_dist_entry.get())
+        
+        self.log(f"Final Pair -> Real: {real_dist:.4f}, Measured: {avg_measured:.4f}")
+        
+        # 保存到 calibration_raw.json
+        self.save_raw_calibration_pair(real_dist, avg_measured)
+
+    def save_raw_calibration_pair(self, real, measured):
+        """将一组数据追加到 JSON 列表"""
+        existing_data = []
+        
+        # 如果文件存在，先读取
+        if os.path.exists(config.CALIBRATION_RAW_FILE):
+            try:
+                with open(config.CALIBRATION_RAW_FILE, 'r') as f:
+                    existing_data = json.load(f)
+            except:
+                pass # 文件损坏或为空，重新开始
+        
+        # 追加新数据
+        new_entry = {"real": real, "measured": measured, "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        existing_data.append(new_entry)
+        
+        # 写入
+        try:
+            with open(config.CALIBRATION_RAW_FILE, 'w') as f:
+                json.dump(existing_data, f, indent=4)
+            self.log(f"Saved to {config.CALIBRATION_RAW_FILE}")
+            messagebox.showinfo("Success", "Calibration data point saved!")
+        except Exception as e:
+            self.log(f"Save failed: {e}")
+
+    def save_auto_test_results(self):
+        # ... (保持之前的代码不变) ...
+        if not os.path.exists(config.RESULT_DIR):
+            os.makedirs(config.RESULT_DIR)
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        base_filename = f"test_results_{timestamp}"
+        raw_path = os.path.join(config.RESULT_DIR, f"{base_filename}.txt")
+        stat_path = os.path.join(config.RESULT_DIR, f"{base_filename}_statistic.txt")
+        
+        try:
+            with open(raw_path, 'w') as f:
+                for val in self.test_results:
+                    f.write(f"{val}\n")
+            
+            real_dist = float(self.real_dist_entry.get())
+            measured_arr = np.array(self.test_results)
+            absolute_errors = np.abs(measured_arr - real_dist)
+            mean_error = np.mean(absolute_errors)
+            var_error = np.var(absolute_errors)
+            
+            with open(stat_path, 'w') as f:
+                f.write(f"Real Distance: {real_dist}\n")
+                f.write(f"Mean Absolute Error: {mean_error}\n")
+                f.write(f"Variance of Absolute Error: {var_error}\n")
+            self.log(f"Saved stats to {stat_path}")
+        except Exception as e:
+            self.log(f"Save stats failed: {e}")
+
+    def _reset_buttons(self):
+        self.calib_btn.config(state=tk.NORMAL)
+        self.auto_btn.config(state=tk.NORMAL)
+        self.stop_btn.config(state=tk.DISABLED)
 
     def _run_measurement_cycle(self):
+        # ... (保持代码不变，与之前一致) ...
         try:
-            # 1. 等待 Anchor 发起
-            if not self.comm.wait_for_server_ready(): return False
+            if not self.comm.wait_for_server_ready(): return None
             self.comm.send_ready()
-            
-            # 2. 同步录放 (关键修改)
-            # Target 播放的信号前 0.5s 是静音，所以它会先听到 Anchor 的声音
-            recording = sd.playrec(
-                self.playback_signal, 
-                samplerate=config.SAMPLE_RATE, 
-                channels=1, 
-                dtype='float32',
-                blocking=True
-            )
+            recording = sd.playrec(self.playback_signal, samplerate=config.SAMPLE_RATE, channels=1, dtype='float32', blocking=True)
             audio_data = recording.flatten()
-            
-            # 3. 信号处理
             t_anchor = dsp_utils.find_signal_start_time(audio_data, self.chirp_anchor)
             t_own = dsp_utils.find_signal_start_time(audio_data, self.chirp_own)
-            
             self.root.after(0, lambda: self.update_plot(audio_data))
-            
-            # 计算 DB (Delta Target)
-            # 理论上 t_own 应该在 0.5s 左右，t_anchor 应该在 0.0s + 飞行时间 左右
             delta_target = t_own - t_anchor
-            
-            # 4. 发送数据
             self.comm.send_delta_target(delta_target)
-            
-            # 5. 接收结果
             dist = self.comm.recv_final_distance()
             if dist is not None:
                 self.root.after(0, lambda: self.result_label.config(text=f"Distance: {dist:.3f} m"))
-                self.log(f"DB:{delta_target:.4f} -> Dist:{dist:.3f}m")
-            
-            return True
+                return dist
+            return None
         except Exception as e:
             self.log(f"Error: {e}")
-            return False
+            return None
 
     def update_plot(self, audio):
         self.ax.clear()
@@ -158,7 +298,7 @@ class TargetApp:
         self.canvas.draw()
 
     def on_close(self):
-        self.is_looping = False
+        self.is_running_task = False
         self.stop_event.set()
         self.comm.close()
         self.root.destroy()
