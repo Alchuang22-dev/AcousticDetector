@@ -82,7 +82,7 @@ class TargetLogic:
                     
                     # 设定参数
                     # 录音时长 = 延迟 + 信号长 + 冗余
-                    rec_duration = self.reply_delay + 0.4 
+                    rec_duration = self.reply_delay + 1.2 
                     
                     logger.info(f"Exec Precision Seq. Delay={self.reply_delay}s")
                     

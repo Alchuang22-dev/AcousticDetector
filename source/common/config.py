@@ -21,7 +21,7 @@ class SystemConfig:
     # 录音窗口稍微加长一点点以适应 0.1s 的 chirp
     REC_DURATION = 0.3        
     
-    TARGET_DELAY = 0.1       
+    TARGET_DELAY = 1.0       
     
     DEFAULT_PORT = 8888
     DISTANCE_OFFSET_CM = 0.0

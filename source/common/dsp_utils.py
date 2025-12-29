@@ -111,7 +111,7 @@ class SignalProcessor:
         peak_idx = np.argmax(abs_ncc)
         peak_val = abs_ncc[peak_idx]
         
-        if peak_val < 0.2: return None, 0.0 # 相似度太低，可能是噪音
+        if peak_val < 0.05: return None, 0.0 # 相似度太低，可能是噪音
         
         # 7. 抛物线插值 (提升精度)
         i = int(peak_idx)

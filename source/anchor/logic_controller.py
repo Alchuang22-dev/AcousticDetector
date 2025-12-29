@@ -114,7 +114,7 @@ class AnchorLogic:
                     # 2. [关键更改] 执行原子化测距 (Stream Counting)
                     # Anchor 是发起者，所以 delay=0 (立即播放)
                     # 录音时长 = Target反应延迟 + 信号长 + 冗余
-                    rec_duration = target_delay + 0.4
+                    rec_duration = target_delay + 2.0
                     
                     # 使用低音量防止削波 (NCC 对低音量很鲁棒)
                     raw_recording = self.audio.measure_precision_sequence(

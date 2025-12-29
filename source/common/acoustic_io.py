@@ -22,74 +22,87 @@ class AudioEngine:
         self.cfg = SystemConfig
         self.running = False
         
+        # 基础队列 (用于普通监听)
         self.tx_queue = queue.Queue()
         self.rx_queue = queue.Queue()
-        
-        # [Fix] 发送缓冲区，用于处理跨帧的长信号
         self.tx_buffer = np.array([], dtype=np.float32)
         
-        self.rx_worker = threading.Thread(target=self._rx_worker_loop, daemon=True)
-        self.tx_worker = threading.Thread(target=self._tx_worker_loop, daemon=True)
+        # [核心架构升级] 精确测距专用状态
+        # 我们不再开关流，而是使用原子变量控制回调的行为
+        self.mode_lock = threading.Lock()
+        self.in_precision_mode = False
         
+        # 测距专用缓冲区 (预分配内存，避免GC卡顿)
+        self.precision_tx_data = None
+        self.precision_rx_data = None
+        self.precision_idx = 0
+        self.precision_total = 0
+        self.precision_complete_event = threading.Event()
+        self.precision_delay_samples = 0
+        
+        # 历史记录
         self.history_buffer = collections.deque(maxlen=int(self.cfg.SAMPLE_RATE * 5))
         self.history_lock = threading.Lock()
         
-        # Debug 统计
-        self.last_log_time = time.time()
-        self.debug_frame_count = 0
+        # 线程
+        self.rx_worker = threading.Thread(target=self._rx_worker_loop, daemon=True)
+        self.tx_worker = threading.Thread(target=self._tx_worker_loop, daemon=True)
+
+    def _get_hardware_config(self):
+        system = platform.system()
+        if system == 'Windows':
+            return 2, 2
+        else:
+            # Mac: 1 In, 2 Out
+            return 1, 2
 
     def _find_wasapi_devices(self):
         devices = sd.query_devices()
         wasapi_in = None
         wasapi_out = None
-        
-        logger.info("Scanning for Realtek WASAPI devices...")
         for idx, dev in enumerate(devices):
-            hostapi_name = sd.query_hostapis(dev['hostapi'])['name']
-            if "WASAPI" not in hostapi_name: continue
-            
-            if "Realtek" in dev['name'] and dev['max_input_channels'] > 0:
-                wasapi_in = idx
-                logger.info(f"  -> Found INPUT: '{dev['name']}' (ID {idx})")
-            if "Realtek" in dev['name'] and dev['max_output_channels'] > 0:
-                wasapi_out = idx
-                logger.info(f"  -> Found OUTPUT: '{dev['name']}' (ID {idx})")
-        
-        return (wasapi_in, wasapi_out) if (wasapi_in is not None and wasapi_out is not None) else None
+            try:
+                if "WASAPI" not in sd.query_hostapis(dev['hostapi'])['name']: continue
+                if "Realtek" in dev['name']:
+                    if dev['max_input_channels'] > 0: wasapi_in = idx
+                    if dev['max_output_channels'] > 0: wasapi_out = idx
+            except: continue
+        return (wasapi_in, wasapi_out) if (wasapi_in and wasapi_out) else None
 
     def start(self):
         if self.running: return
         
-        current_os = platform.system()
-        target_device = None
-        
-        if current_os == 'Windows':
-            found_ids = self._find_wasapi_devices()
-            if found_ids:
-                target_device = found_ids
-                logger.info(f"[AudioConfig] Auto-selected WASAPI: IN={target_device[0]}, OUT={target_device[1]}")
-            else:
-                logger.warning("[AudioConfig] Auto-detection failed. Using default.")
+        sys_os = platform.system()
+        ch_in, ch_out = self._get_hardware_config()
+        device = self._find_wasapi_devices() if sys_os == 'Windows' else None
         
         try:
-            # 强制立体声 (channels=2) 以兼容 WASAPI
+            logger.info(f"Starting Persistent Stream | Ch=({ch_in}, {ch_out})")
+            
+            # [关键] 建立一个常驻流，永不关闭
             self.stream = sd.Stream(
                 samplerate=self.cfg.SAMPLE_RATE,
-                channels=2, 
+                channels=(ch_in, ch_out), 
                 dtype='float32',
                 callback=self._hardware_callback,
-                latency='low',
-                device=target_device
+                latency='low', # 追求极低延迟
+                blocksize=0,   # 让系统决定最佳块大小
+                device=device
             )
             self.stream.start()
             self.running = True
             
-            self.rx_worker.start()
-            self.tx_worker.start()
-            logger.info("Audio Engine Started (Stereo Mode + TX Buffering)")
+            if not self.rx_worker.is_alive(): 
+                self.rx_worker = threading.Thread(target=self._rx_worker_loop, daemon=True)
+                self.rx_worker.start()
+            if not self.tx_worker.is_alive():
+                self.tx_worker = threading.Thread(target=self._tx_worker_loop, daemon=True)
+                self.tx_worker.start()
+                
+            logger.info("Audio Engine Started (Persistent Mode)")
             
         except Exception as e:
-            logger.error(f"Failed to start Audio Stream: {e}")
+            logger.error(f"Start Failed: {e}")
             self.running = False
             raise e
 
@@ -103,64 +116,124 @@ class AudioEngine:
 
     def _hardware_callback(self, indata, outdata, frames, time_info, status):
         """
-        核心回调：处理双声道 IO 和 发送缓冲
+        [核心] 统一回调函数
+        在这里根据 self.in_precision_mode 决定是做“普通监听”还是“高精测距”
         """
-        if status and "Underflow" not in str(status):
-            print(f"[AudioHW] Status: {status}")
+        if status: pass
 
-        # --- 1. 录音处理 (Rx) ---
-        # 只取左声道
-        mono_input = indata[:, 0].copy() 
-        rx_frame = AudioFrame(mono_input, time_info.inputBufferAdcTime, time_info.outputBufferDacTime)
-        self.rx_queue.put_nowait(rx_frame)
+        # === 模式 A: 高精度测距模式 (优先级最高) ===
+        if self.in_precision_mode:
+            # 1. 计算本次要处理的区间
+            remain = self.precision_total - self.precision_idx
+            if remain <= 0:
+                outdata.fill(0)
+                # 任务早已结束，等待主线程回收
+                return
 
-        # --- 2. 播放处理 (Tx) ---
-        # 逻辑：如果当前 buffer 空了，从队列取新的；然后切片填入 outdata
-        
-        # A. 尝试补充数据
-        if len(self.tx_buffer) == 0:
-            try:
-                new_data = self.tx_queue.get_nowait()
-                # 扁平化并转为 float32
-                self.tx_buffer = new_data.flatten().astype(np.float32)
-                # Debug: 打印一次信号发射日志
-                if len(self.tx_buffer) > 0:
-                    peak = np.max(np.abs(self.tx_buffer))
-                    print(f"[AudioHW] Loaded Pulse: len={len(self.tx_buffer)}, max_amp={peak:.4f}")
-            except queue.Empty:
-                pass
-        
-        # B. 填充输出 buffer
-        if len(self.tx_buffer) > 0:
-            # 有数据要播
-            n_copy = min(len(self.tx_buffer), frames)
-            current_chunk = self.tx_buffer[:n_copy]
+            n_copy = min(frames, remain)
             
-            # 双声道复制
-            outdata[:n_copy] = np.column_stack((current_chunk, current_chunk))
+            # 2. 发送 (Tx) logic
+            # 从预计算好的 buffer 里直接搬运，速度极快
+            chunk_tx = self.precision_tx_data[self.precision_idx : self.precision_idx + n_copy]
             
-            # 如果不够填满一帧，后面补零
+            # 通道扩展 (Mono -> Stereo)
+            if outdata.shape[1] == 2:
+                outdata[:n_copy] = np.column_stack((chunk_tx, chunk_tx))
+            else:
+                outdata[:n_copy] = chunk_tx
+            
+            # 补零
             if n_copy < frames:
                 outdata[n_copy:] = 0
+
+            # 3. 接收 (Rx) logic
+            # 直接存入预分配的大数组
+            chunk_rx = indata[:n_copy, 0].reshape(-1, 1) # 始终取 Ch0
+            self.precision_rx_data[self.precision_idx : self.precision_idx + n_copy] = chunk_rx
             
-            # 移除已播放的数据 (关键修复！)
+            # 4. 更新指针
+            self.precision_idx += n_copy
+            
+            # 5. 检查是否完成
+            if self.precision_idx >= self.precision_total:
+                self.in_precision_mode = False # 自动退出模式
+                self.precision_complete_event.set() # 通知主线程
+            
+            return # 测距模式下，跳过普通监听逻辑
+
+        # === 模式 B: 普通后台监听模式 ===
+        
+        # Rx: 放入队列供波形显示
+        mono_input = indata[:, 0].copy() 
+        self.rx_queue.put_nowait(AudioFrame(mono_input, 0, 0))
+
+        # Tx: 播放普通音效 (如果有)
+        if len(self.tx_buffer) > 0:
+            n_copy = min(len(self.tx_buffer), frames)
+            chunk = self.tx_buffer[:n_copy]
+            
+            if outdata.shape[1] == 2:
+                outdata[:n_copy] = np.column_stack((chunk, chunk))
+            else:
+                outdata[:n_copy] = chunk.reshape(-1, 1)
+                
+            if n_copy < frames: outdata[n_copy:] = 0
             self.tx_buffer = self.tx_buffer[n_copy:]
-            
         else:
-            # 没数据，播静音
             outdata.fill(0)
 
-        # --- 3. 实时心跳日志 (每1秒打印一次) ---
-        self.debug_frame_count += frames
-        if time.time() - self.last_log_time > 1.0:
-            # 计算瞬时 RMS (仅供 Debug)
-            in_rms = np.sqrt(np.mean(mono_input**2))
-            out_rms = np.sqrt(np.mean(outdata[:, 0]**2)) if len(self.tx_buffer) > 0 else 0
+    def measure_precision_sequence(self, signal_to_play, delay_seconds, rec_duration_seconds):
+        """
+        [热切换版] 不关闭流，直接注入任务
+        """
+        if not self.running or not hasattr(self, 'stream') or not self.stream.active:
+            logger.error("Stream not running, cannot measure")
+            return np.array([])
+
+        fs = self.cfg.SAMPLE_RATE
+        total_samples = int(rec_duration_seconds * fs)
+        delay_samples = int(delay_seconds * fs)
+        
+        # 1. 准备全长 Tx Buffer (包含静音前缀)
+        # 这样回调里就不用做任何逻辑判断，只需傻瓜式拷贝，极致高效
+        full_tx = np.zeros((total_samples, 1), dtype=np.float32)
+        sig_len = len(signal_to_play)
+        
+        start_idx = delay_samples
+        end_idx = start_idx + sig_len
+        if end_idx <= total_samples:
+            full_tx[start_idx:end_idx, 0] = signal_to_play
+        else:
+            # 信号太长，截断
+            valid = total_samples - start_idx
+            if valid > 0:
+                full_tx[start_idx:, 0] = signal_to_play[:valid]
+
+        # 2. 准备 Rx Buffer
+        full_rx = np.zeros((total_samples, 1), dtype=np.float32)
+        
+        # 3. 设置原子状态，触发回调切换
+        self.precision_tx_data = full_tx
+        self.precision_rx_data = full_rx
+        self.precision_total = total_samples
+        self.precision_idx = 0
+        self.precision_complete_event.clear()
+        
+        # GO! 切换模式
+        # 只要这行代码执行，下一个硬件回调就会进入测距逻辑
+        self.in_precision_mode = True 
+        
+        # 4. 等待完成
+        # 设置超时防止死锁 (比如流突然断了)
+        wait_success = self.precision_complete_event.wait(timeout=rec_duration_seconds + 2.0)
+        
+        if not wait_success:
+            logger.error("Precision Measurement Timeout! (Stream stalled?)")
+            self.in_precision_mode = False # 强制复位
+            return np.array([])
             
-            # print(f"[AudioHW Monitor] In-RMS: {in_rms:.4f} | Out-Active: {'YES' if out_rms > 0 else 'NO'}")
-            
-            self.last_log_time = time.time()
-            self.debug_frame_count = 0
+        # 5. 返回结果
+        return self.precision_rx_data.flatten()
 
     def _rx_worker_loop(self):
         while self.running:
@@ -174,9 +247,7 @@ class AudioEngine:
         while self.running: time.sleep(0.1)
 
     def play_pulse(self, signal_data):
-        # 放入队列
         self.tx_queue.put(signal_data.astype(np.float32))
-        logger.info(f"Queueing Pulse Signal (len={len(signal_data)})")
 
     def get_history(self, duration):
         samples = int(duration * self.cfg.SAMPLE_RATE)
@@ -184,68 +255,3 @@ class AudioEngine:
             if len(self.history_buffer) < samples:
                 return np.array(self.history_buffer)
             return np.array(list(self.history_buffer)[-samples:])
-        
-    def measure_precision_sequence(self, signal_to_play, delay_seconds, rec_duration_seconds):
-        fs = self.cfg.SAMPLE_RATE
-        total_samples = int(rec_duration_seconds * fs)
-        delay_samples = int(delay_seconds * fs)
-        
-        recording = np.zeros((total_samples, 1), dtype=np.float32)
-        signal_len = len(signal_to_play)
-        signal_to_play = signal_to_play.reshape(-1, 1) # 确保维度正确
-        
-        current_idx = 0
-        played_flag = False
-        
-        # 预填充静音，防止 underrun
-        silent_chunk = np.zeros((1024, 1), dtype=np.float32)
-
-        try:
-            # 开启全双工流
-            with sd.Stream(channels=1, samplerate=fs, dtype='float32', blocksize=1024) as stream:
-                while current_idx < total_samples:
-                    # 计算本次块大小
-                    n_frames = min(1024, total_samples - current_idx)
-                    
-                    # === 关键：手动构造输出块 ===
-                    # 默认输出静音
-                    out_chunk = np.zeros((n_frames, 1), dtype=np.float32)
-                    
-                    # 检查是否应该播放声音
-                    # 逻辑：如果当前时间窗与 [播放开始, 播放结束] 有重叠
-                    play_start = delay_samples
-                    play_end = delay_samples + signal_len
-                    
-                    # 当前块的范围
-                    now_start = current_idx
-                    now_end = current_idx + n_frames
-                    
-                    # 计算重叠部分
-                    overlap_start = max(play_start, now_start)
-                    overlap_end = min(play_end, now_end)
-                    
-                    if overlap_end > overlap_start:
-                        # 有重叠，填入信号数据
-                        sig_s = overlap_start - play_start
-                        sig_e = overlap_end - play_start
-                        
-                        out_s = overlap_start - now_start
-                        out_e = overlap_end - now_start
-                        
-                        out_chunk[out_s:out_e] = signal_to_play[sig_s:sig_e]
-                        played_flag = True
-
-                    # === 全双工同步读写 ===
-                    # write 和 read 在同一个循环里调用，保证了输入输出的时间轴是锁定的
-                    stream.write(out_chunk) 
-                    in_data, _ = stream.read(n_frames)
-                    
-                    # 保存录音
-                    recording[current_idx : current_idx + n_frames] = in_data
-                    current_idx += n_frames
-
-            return recording.flatten()
-            
-        except Exception as e:
-            logger.error(f"Sync Loop Error: {e}")
-            return np.array([])
