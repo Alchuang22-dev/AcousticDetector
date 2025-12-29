@@ -106,14 +106,38 @@ class SignalProcessor:
         if min_samples < len(abs_ncc):
             abs_ncc[:min_samples] = 0
             
-        # 6. 寻峰 (基于相似度)
-        # 阈值设为 0.3 (即 30% 相似度)，非常稳健
-        peak_idx = np.argmax(abs_ncc)
-        peak_val = abs_ncc[peak_idx]
+        # === [核心修复] 首峰检测算法 ===
         
-        if peak_val < 0.05: return None, 0.0 # 相似度太低，可能是噪音
+        # 1. 先找到全局最大值，作为参考基准
+        global_max_idx = np.argmax(abs_ncc)
+        global_max_val = abs_ncc[global_max_idx]
         
-        # 7. 抛物线插值 (提升精度)
+        # 如果最强信号都低于阈值，直接返回
+        if global_max_val < 0.15: return None, 0.0
+
+        # 2. 动态阈值策略
+        # 只要前面的峰值强度达到了最大峰值的 60%，我们就认为它是直射波
+        # 这个系数 (0.6) 可以调整：越小越激进（抗反射好），越大越保守（抗噪好）
+        dynamic_threshold = global_max_val * 0.6
+        
+        # 3. 寻找所有“显著峰值”
+        # distance=50 意味着两个峰之间至少间隔 ~1ms，防止噪声抖动产生假峰
+        peaks, _ = signal.find_peaks(abs_ncc, height=dynamic_threshold, distance=50)
+        
+        if len(peaks) > 0:
+            # 关键：取索引最小（最早）的那个峰
+            peak_idx = peaks[0]
+            
+            # [可选调试] 如果选的不是最大的，说明成功拦截了反射波
+            # if peak_idx != global_max_idx:
+            #     print(f"Multipath corrected! Ignored max peak at {global_max_idx}, picked {peak_idx}")
+        else:
+            # 理论上不会进这里（因为 global_max 肯定会被 find_peaks 找到），以防万一
+            peak_idx = global_max_idx
+
+        peak_val = abs_ncc[int(peak_idx)]
+        
+        # 4. 抛物线插值 (保持不变)
         i = int(peak_idx)
         if 0 < i < len(abs_ncc) - 1:
             y0 = abs_ncc[i - 1]
