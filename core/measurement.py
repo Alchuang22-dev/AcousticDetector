@@ -57,6 +57,7 @@ class DistanceSolver:
         round_id: int,
         anchor_result: RoundAnalysis,
         target_result: RoundAnalysis,
+        notes: str = "",
     ) -> float:
         distance = compute_distance(
             anchor_delta=anchor_result.delta,
@@ -72,5 +73,6 @@ class DistanceSolver:
                 delta_remote=target_result.delta,
                 snr_self=anchor_result.snr_self,
                 snr_remote=target_result.snr_remote,
+                notes=notes,
             )
         return distance

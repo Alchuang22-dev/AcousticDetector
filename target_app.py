@@ -3,6 +3,10 @@ import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+import numpy as np
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
+
 from core.config import (
     ROLE_TARGET,
     audio as audio_cfg,
@@ -48,6 +52,9 @@ class TargetApp:
         self.endpoint: UDPJsonEndpoint | None = None
         self.ready = threading.Event()
 
+        self.waveform_data = np.zeros(int(audio_cfg.sample_rate * audio_cfg.round_duration))
+        self._setup_waveform_plot()
+
     def _build_ui(self) -> None:
         frame = ttk.Frame(self.root, padding=16)
         frame.pack(fill="both", expand=True)
@@ -76,11 +83,38 @@ class TargetApp:
         ttk.Label(frame, textvariable=self.status_var).pack(pady=8)
         ttk.Label(frame, textvariable=self.last_delta, font=("Consolas", 14)).pack(pady=4)
 
+        self.waveform_frame = ttk.Frame(frame)
+        self.waveform_frame.pack(fill="both", expand=True, pady=10)
+        self._setup_waveform_plot()
+
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(pady=8)
         self.start_btn = ttk.Button(btn_frame, text="Start Listening", command=self.start, state="disabled")
         self.start_btn.pack(side="left", padx=8)
         ttk.Button(btn_frame, text="Stop", command=self.stop).pack(side="left", padx=8)
+
+    def _setup_waveform_plot(self):
+        if hasattr(self, 'canvas'):
+            self.canvas.get_tk_widget().pack_forget()
+        self.fig = Figure(figsize=(6, 2), dpi=100)
+        self.ax = self.fig.add_subplot(111)
+        self.line, = self.ax.plot([], [], lw=0.8)
+        self.ax.set_xlim(0, len(self.waveform_data))
+        self.ax.set_ylim(-1, 1)
+        self.ax.set_title("Received Waveform")
+        self.ax.set_xlabel("Sample Index")
+        self.ax.set_ylabel("Amplitude")
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self.waveform_frame)
+        self.canvas.draw()
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+
+    def _update_waveform(self, data: np.ndarray):
+        self.waveform_data = data
+        x = np.arange(len(data))
+        self.line.set_data(x, data)
+        self.ax.set_xlim(0, len(data))
+        self.ax.set_ylim(np.min(data), np.max(data))
+        self.canvas.draw()
 
     def _connect(self) -> None:
         anchor_ip = self.anchor_ip_var.get().strip()
@@ -143,7 +177,16 @@ class TargetApp:
     def _run_round(self, round_id: int) -> None:
         try:
             print(f"[Target] Running engine for round {round_id}")
-            result = self.engine.run_round(round_id)
+            playback = self.engine.signal_bank.build_playback_wave(ROLE_TARGET, audio_cfg)
+            recording = self.engine.front_end.play_and_record(playback)
+            self.root.after(0, self._update_waveform, recording.copy())
+            result = self.engine.analyze_round(
+                ROLE_TARGET,
+                recording,
+                self.engine.templates,
+                audio_cfg,
+                proc_cfg,
+            )
             print(f"[Target] Engine done, delta={result.delta}")
         except Exception as exc:
             print(f"[Target] Audio error: {exc}")

@@ -118,7 +118,7 @@ class AnchorBatchRunner:
                 f"SNR={target_res.snr_self:.1f}/{target_res.snr_remote:.1f}"
             )
 
-            distance = self.solver.solve(rid, anchor_res, target_res)
+            distance = self.solver.solve(rid, anchor_res, target_res, notes=self.tag)
             distances.append(distance)
             print(f"[ANCHOR] Round {rid} distance = {distance:.3f} m")
 

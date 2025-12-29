@@ -70,7 +70,7 @@ class NetworkConfig:
 @dataclass
 class LoggerConfig:
     csv_path: Path = field(default_factory=lambda: DATA_DIR / "measurements.csv")
-    save_wave: bool = False
+    save_wave: bool = True
     wave_dir: Path = field(default_factory=lambda: DATA_DIR / "waveforms")
 
 
