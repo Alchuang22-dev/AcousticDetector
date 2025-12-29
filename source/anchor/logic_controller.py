@@ -30,7 +30,7 @@ class AnchorLogic:
         self.audio.start()
         
         # [NCC 阈值] 0.3 表示 30% 的波形相似度，足够过滤噪音
-        self.peak_threshold = 0.3 
+        self.peak_threshold = 0.15 
         
         self.state = "INIT_RANGING" 
         self.last_dist = 0.0

@@ -27,7 +27,7 @@ class TargetLogic:
         
         self._regenerate_signal()
         self.reply_delay = 0.5 # 默认延迟
-        self.peak_threshold = 0.3 # NCC 阈值通常设为 0.3 - 0.5
+        self.peak_threshold = 0.15 # NCC 阈值通常设为 0.3 - 0.5
         self.thread = None
 
     def connect_to_anchor(self, ip):
@@ -89,7 +89,7 @@ class TargetLogic:
                     # [关键] 执行原子化测距
                     # 这行代码保证了：Target 信号是在准确的 delay 样本数之后发出的
                     raw_recording = self.audio.measure_precision_sequence(
-                        signal_to_play=self.sig_target * 0.3, # 低音量
+                        signal_to_play=self.sig_target * 0.8, # 低音量
                         delay_seconds=self.reply_delay,
                         rec_duration_seconds=rec_duration
                     )
