@@ -46,8 +46,8 @@ class ProcessingConfig:
     )
     correlation_threshold: float = 8.0   # 归一化互相关 SNR 阈值
     taper_alpha: float = 0.2             # Tukey 窗系数
-    anchor_band: tuple = (18500.0, 20500.0)
-    target_band: tuple = (15500.0, 17500.0)
+    anchor_band: tuple = (6500.0, 8500.0)
+    target_band: tuple = (3500.0, 5500.0)
 
 
 @dataclass
