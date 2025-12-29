@@ -20,6 +20,7 @@ from core.measurement import MeasurementEngine
 from core.network import UDPJsonEndpoint
 from core.data_logger import MeasurementLogger
 from core.utils import get_local_ip
+from core.processing import analyze_round
 
 
 class TargetApp:
@@ -181,7 +182,7 @@ class TargetApp:
             playback = self.engine.signal_bank.build_playback_wave(ROLE_TARGET, audio_cfg)
             recording = self.engine.front_end.play_and_record(playback)
             self.root.after(0, self._update_waveform, recording.copy())
-            result = self.engine.analyze_round(
+            result = analyze_round(
                 ROLE_TARGET,
                 recording,
                 self.engine.templates,
