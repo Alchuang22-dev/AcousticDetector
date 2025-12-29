@@ -3,7 +3,7 @@ from flask import Flask, render_template, request, jsonify
 from flask_socketio import SocketIO, emit
 import socket
 from common.logger import setup_logger
-from source.target.logic_controller_target import TargetLogic
+from target.logic_controller_target import TargetLogic
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'target_secret'
