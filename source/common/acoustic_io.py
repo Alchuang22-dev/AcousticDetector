@@ -184,3 +184,68 @@ class AudioEngine:
             if len(self.history_buffer) < samples:
                 return np.array(self.history_buffer)
             return np.array(list(self.history_buffer)[-samples:])
+        
+    def measure_precision_sequence(self, signal_to_play, delay_seconds, rec_duration_seconds):
+        fs = self.cfg.SAMPLE_RATE
+        total_samples = int(rec_duration_seconds * fs)
+        delay_samples = int(delay_seconds * fs)
+        
+        recording = np.zeros((total_samples, 1), dtype=np.float32)
+        signal_len = len(signal_to_play)
+        signal_to_play = signal_to_play.reshape(-1, 1) # 确保维度正确
+        
+        current_idx = 0
+        played_flag = False
+        
+        # 预填充静音，防止 underrun
+        silent_chunk = np.zeros((1024, 1), dtype=np.float32)
+
+        try:
+            # 开启全双工流
+            with sd.Stream(channels=1, samplerate=fs, dtype='float32', blocksize=1024) as stream:
+                while current_idx < total_samples:
+                    # 计算本次块大小
+                    n_frames = min(1024, total_samples - current_idx)
+                    
+                    # === 关键：手动构造输出块 ===
+                    # 默认输出静音
+                    out_chunk = np.zeros((n_frames, 1), dtype=np.float32)
+                    
+                    # 检查是否应该播放声音
+                    # 逻辑：如果当前时间窗与 [播放开始, 播放结束] 有重叠
+                    play_start = delay_samples
+                    play_end = delay_samples + signal_len
+                    
+                    # 当前块的范围
+                    now_start = current_idx
+                    now_end = current_idx + n_frames
+                    
+                    # 计算重叠部分
+                    overlap_start = max(play_start, now_start)
+                    overlap_end = min(play_end, now_end)
+                    
+                    if overlap_end > overlap_start:
+                        # 有重叠，填入信号数据
+                        sig_s = overlap_start - play_start
+                        sig_e = overlap_end - play_start
+                        
+                        out_s = overlap_start - now_start
+                        out_e = overlap_end - now_start
+                        
+                        out_chunk[out_s:out_e] = signal_to_play[sig_s:sig_e]
+                        played_flag = True
+
+                    # === 全双工同步读写 ===
+                    # write 和 read 在同一个循环里调用，保证了输入输出的时间轴是锁定的
+                    stream.write(out_chunk) 
+                    in_data, _ = stream.read(n_frames)
+                    
+                    # 保存录音
+                    recording[current_idx : current_idx + n_frames] = in_data
+                    current_idx += n_frames
+
+            return recording.flatten()
+            
+        except Exception as e:
+            logger.error(f"Sync Loop Error: {e}")
+            return np.array([])
