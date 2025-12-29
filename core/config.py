@@ -16,7 +16,7 @@ class AudioConfig:
     round_duration: float = 1.6        # 单次测距录音总时长 (s)
     anchor_emit_offset: float = 0.25   # 锚节点发声位置 (s)
     target_emit_offset: float = 0.95   # 目标节点发声位置 (s)
-    chirp_duration: float = 0.05       # 线性调频时长 (s)
+    chirp_duration: float = 0.10       # 线性调频时长 (s)
     playback_gain: float = 0.75
     input_channels: int = 1
     output_channels: int = 1
@@ -33,16 +33,16 @@ class DetectionWindow:
 class ProcessingConfig:
     # 针对不同角色/模板的期望检测窗口，避免多路径干扰
     anchor_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.40, 0.60)
+        default_factory=lambda: DetectionWindow(0.25, 0.45)
     )
     anchor_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.80, 1.20)
+        default_factory=lambda: DetectionWindow(0.95, 1.20)
     )
     target_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.40, 0.60)
+        default_factory=lambda: DetectionWindow(0.25, 0.40)
     )
     target_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.80, 1.20)
+        default_factory=lambda: DetectionWindow(0.95, 1.15)
     )
     correlation_threshold: float = 8.0   # 归一化互相关 SNR 阈值
     taper_alpha: float = 0.2             # Tukey 窗系数
@@ -64,7 +64,7 @@ class NetworkConfig:
     target_ip: str = "192.168.1.101"    # 目标设备 IP（锚节点配置）
     anchor_ip: str = "192.168.1.100"    # 锚节点 IP（目标节点配置）
     start_guard: float = 0.5            # start_round 后锚节点等待时间
-    round_timeout: float = 15.0         # 等待对端结果超时时间
+    round_timeout: float = 5.0         # 等待对端结果超时时间
 
 
 @dataclass

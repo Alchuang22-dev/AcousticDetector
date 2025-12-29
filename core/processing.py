@@ -44,6 +44,11 @@ def detect_chirp(
     noise_floor = float(np.std(norm_corr))
     snr = peak_val / (noise_floor + eps)
     time_sec = (offset + peak_idx) / fs
+    
+    # Debug logging
+    print(f"  Detection: window={window.start:.2f}-{window.end:.2f}s, "
+          f"peak_time={time_sec:.4f}s, SNR={snr:.1f}")
+    
     return DetectionResult(time_sec=time_sec, snr=snr, peak_index=offset + peak_idx)
 
 
