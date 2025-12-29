@@ -32,6 +32,8 @@ class AnchorApp:
         print("=" * 50)
         print()
         
+        self.waveform_data = np.zeros(int(audio_cfg.sample_rate * audio_cfg.round_duration))
+        
         net_cfg.anchor_ip = self.local_ip
         
         self.root = tk.Tk()
@@ -62,8 +64,7 @@ class AnchorApp:
         self.pending_results: dict[int, RoundFuture] = {}
         self.ui_queue: queue.Queue[tuple[str, str]] = queue.Queue()
         self.root.after(100, self._drain_ui_queue)
-
-        self.waveform_data = np.zeros(int(audio_cfg.sample_rate * audio_cfg.round_duration))
+        
         self._setup_waveform_plot()
 
     def _build_ui(self) -> None:

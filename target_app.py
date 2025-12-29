@@ -30,6 +30,8 @@ class TargetApp:
         print(f"  Listen Port: {net_cfg.target_listen_port}")
         print("=" * 50)
         print()
+        
+        self.waveform_data = np.zeros(int(audio_cfg.sample_rate * audio_cfg.round_duration))
 
         self.root = tk.Tk()
         self.root.title("Target - Acoustic Ranging")
@@ -51,8 +53,7 @@ class TargetApp:
 
         self.endpoint: UDPJsonEndpoint | None = None
         self.ready = threading.Event()
-
-        self.waveform_data = np.zeros(int(audio_cfg.sample_rate * audio_cfg.round_duration))
+        
         self._setup_waveform_plot()
 
     def _build_ui(self) -> None:
