@@ -24,7 +24,7 @@ class AnchorLogic:
         self.processor = SignalProcessor()
         
         # 滤波器: R越大越平滑(抗跳变)，Q越大反应越快
-        self.kalman = KalmanFilter(R=10.0, Q=0.5, initial_value=0.0)
+        self.kalman = KalmanFilter(R=2.0, Q=0.1, initial_value=0.0)
         
         self.audio = AudioEngine() 
         self.audio.start()
@@ -118,7 +118,7 @@ class AnchorLogic:
                     
                     # 使用低音量防止削波 (NCC 对低音量很鲁棒)
                     raw_recording = self.audio.measure_precision_sequence(
-                        signal_to_play=self.sig_anchor * 0.3, 
+                        signal_to_play=self.sig_anchor * 0.8, 
                         delay_seconds=0.0, 
                         rec_duration_seconds=rec_duration
                     )

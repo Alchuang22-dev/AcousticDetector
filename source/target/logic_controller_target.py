@@ -105,7 +105,7 @@ class TargetLogic:
                     idx_rx, val_rx = self.processor.find_peak(
                         raw_recording, 
                         self.sig_anchor, 
-                        min_delay_sec=0
+                        min_delay_sec=0.005
                     )
 
                     # B. 寻找 Self (T_Tx)
