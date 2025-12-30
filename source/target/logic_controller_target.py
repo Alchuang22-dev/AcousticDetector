@@ -2,8 +2,6 @@
 import threading
 import time
 import numpy as np
-import scipy.signal as signal
-from datetime import datetime
 from common.config import SystemConfig
 from common.acoustic_io import AudioEngine
 from common.dsp_utils import SignalProcessor
@@ -25,9 +23,13 @@ class TargetLogic:
         self.audio = AudioEngine()
         self.audio.start()
         
+        # 强制频率分离
+        self.cfg.T_F_START = 4500.0
+        self.cfg.T_F_END = 6500.0
+        
         self._regenerate_signal()
-        self.reply_delay = 0.5 # 默认延迟
-        self.peak_threshold = 0.15 # NCC 阈值通常设为 0.3 - 0.5
+        self.reply_delay = 0.3 
+        self.peak_threshold = 0.15 
         self.thread = None
 
     def connect_to_anchor(self, ip):
@@ -45,22 +47,18 @@ class TargetLogic:
         self.running = False
         self.is_connected = False
         if self.net.sock: self.net.sock.close()
-        logger.info("Disconnected")
 
-    def get_health_status(self): return {"audio_ok": True} # 简化
+    def get_health_status(self): return {"audio_ok": True}
     
     def update_config(self, new_cfg):
         if 'target_delay' in new_cfg: self.reply_delay = float(new_cfg['target_delay'])
-        if 'peak_threshold' in new_cfg: 
-            self.peak_threshold = float(new_cfg['peak_threshold'])
 
     def _regenerate_signal(self):
-        logger.info(f"Regen Signals: {self.cfg.F_START}-{self.cfg.F_END}Hz")
         self.processor = SignalProcessor()
         self.sig_anchor, self.sig_target = self.processor.generate_orthogonal_signals()
 
     def _loop(self):
-        logger.info("Target Loop Started (Precision Stream Mode)")
+        logger.info("Target Loop Started (Fast & Stable Mode)")
         
         while self.running and self.is_connected:
             try:
@@ -78,77 +76,57 @@ class TargetLogic:
                     continue
 
                 if msg.get('cmd') == 'START_RANGING':
-                    # === 1. TWR 动作序列 (流式样本计数) ===
+                    # [优化] 压缩录音窗口
+                    # 录音需要覆盖：Wait(delay) + Chirp(0.1) + Margin(0.3)
+                    # 0.3 + 0.1 + 0.3 = 0.7s (相比 1.2s 大幅缩短)
+                    rec_duration = self.reply_delay + 0.4
                     
-                    # 设定参数
-                    # 录音时长 = 延迟 + 信号长 + 冗余
-                    rec_duration = self.reply_delay + 1.2 
-                    
-                    logger.info(f"Exec Precision Seq. Delay={self.reply_delay}s")
-                    
-                    # [关键] 执行原子化测距
-                    # 这行代码保证了：Target 信号是在准确的 delay 样本数之后发出的
+                    # 执行原子化测距 (0.8 高功率)
                     raw_recording = self.audio.measure_precision_sequence(
-                        signal_to_play=self.sig_target * 0.8, # 低音量
+                        signal_to_play=self.sig_target * 0.8,
                         delay_seconds=self.reply_delay,
                         rec_duration_seconds=rec_duration
                     )
                     
-                    if len(raw_recording) == 0:
-                        logger.error("Audio IO failed")
-                        continue
+                    if len(raw_recording) == 0: continue
                     
-                    # === 2. DSP: 提取 2个时间戳 ===
+                    # === DSP 处理 ===
                     
-                    # A. 寻找 Anchor (T_Rx)
-                    # 理论上 Anchor 信号在开头出现 (0.0s + 飞行时间)
+                    # 1. 找 Anchor (Rx) - 5ms 盲区
                     idx_rx, val_rx = self.processor.find_peak(
                         raw_recording, 
                         self.sig_anchor, 
                         min_delay_sec=0.005
                     )
 
-                    # B. 寻找 Self (T_Tx)
-                    # 理论上 Self 信号在 reply_delay 时刻出现 (因为是我们自己播的)
-                    # 加上声卡回路延迟，会稍晚于 reply_delay
+                    # 2. 找 Self (Tx) - 盲区为 reply_delay + 5ms
                     idx_tx, val_tx = self.processor.find_peak(
                         raw_recording, 
                         self.sig_target, 
-                        min_delay_sec=self.reply_delay - 0.05
+                        min_delay_sec=self.reply_delay + 0.005
                     )
 
-                    logger.info(f"[DSP] RxVal={val_rx:.2f} TxVal={val_tx:.2f}")
-                    
-                    # 阈值检查 (基于 NCC 相似度)
-                    if val_rx < self.peak_threshold: idx_rx = None
-                    if val_tx < self.peak_threshold: idx_tx = None
-                    
-                    # === 3. 发送数据 ===
                     if idx_rx is not None and idx_tx is not None:
-                        # 计算样本差
                         delta_samples = idx_tx - idx_rx
-                        # 转为时间
                         delta_time_b = self.processor.sample_to_time(delta_samples)
                         
-                        logger.info(f"Target: Δsamples={delta_samples} -> ΔTb={delta_time_b*1000:.1f}ms")
-                        self.net.send_to_anchor({'delta_t': delta_time_b})
+                        # 简单的时序倒挂检查
+                        if delta_time_b > -0.01:
+                            self.net.send_to_anchor({'delta_t': delta_time_b})
+                        else:
+                            self.net.send_to_anchor({'error': 'timing_inversion'})
                     else:
                         self.net.send_to_anchor({'error': 'signal_loss'})
 
-                    # === 4. 可视化推送 ===
-                    # 频谱图 (降低发送频率以节省带宽)
-                    if np.random.rand() < 0.3: 
-                        q_report = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
-                        s_step = max(1, len(q_report['spectrum_mag']) // 100)
-                        self.emit('spectrum_update', {
-                            'freqs': q_report['freqs'][::s_step].tolist(),
-                            'mags': q_report['spectrum_mag'][::s_step].tolist()
-                        })
-
-                        # 互相关图
-                        # 仅用于调试，计算量大，可按需开启
-                        # corr_anc = self.processor.calculate_correlation(raw_recording, self.sig_anchor)
-                        # self.emit('correlation_update', {'anchor': corr_anc[::100].tolist(), 'self': []})
+                    # UI 降频更新
+                    if np.random.rand() < 0.1: 
+                        q = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
+                        if q:
+                            s = max(1, len(q['spectrum_mag']) // 80)
+                            self.emit('spectrum_update', {
+                                'freqs': q['freqs'][::s].tolist(),
+                                'mags': q['spectrum_mag'][::s].tolist()
+                            })
 
                 elif 'distance' in msg:
                     self.emit('result_update', msg)

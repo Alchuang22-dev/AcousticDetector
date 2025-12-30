@@ -2,9 +2,9 @@
 import threading
 import time
 import numpy as np
-import json
+import socket
+from collections import deque
 from datetime import datetime
-import scipy.signal as signal
 from common.config import SystemConfig
 from common.dsp_utils import SignalProcessor, KalmanFilter
 from common.net_transport import AnchorServer
@@ -23,17 +23,17 @@ class AnchorLogic:
         self.net = AnchorServer(self.cfg.DEFAULT_PORT)
         self.processor = SignalProcessor()
         
-        # 滤波器: R越大越平滑(抗跳变)，Q越大反应越快
-        self.kalman = KalmanFilter(R=2.0, Q=0.1, initial_value=0.0)
+        # === 双层滤波架构 ===
+        # 第一层：滑动中值滤波 (窗口5)，专杀突发干扰
+        self.raw_history = deque(maxlen=5)
+        # 第二层：卡尔曼滤波 (R=2.0)，平滑微小抖动
+        self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
         
         self.audio = AudioEngine() 
         self.audio.start()
         
-        # [NCC 阈值] 0.3 表示 30% 的波形相似度，足够过滤噪音
         self.peak_threshold = 0.15 
-        
         self.state = "INIT_RANGING" 
-        self.last_dist = 0.0
         
         self._regenerate_signal()
         
@@ -42,7 +42,7 @@ class AnchorLogic:
         self.thread.start()
         
     def _regenerate_signal(self):
-        logger.info(f"Regenerating Signals: {self.cfg.F_START}-{self.cfg.F_END}Hz")
+        logger.info(f"Regenerating Signals: Anchor[{self.cfg.F_START}-{self.cfg.F_END}] Target[{self.cfg.T_F_START}-{self.cfg.T_F_END}]")
         self.sig_anchor, self.sig_target = self.processor.generate_orthogonal_signals()
 
     def _on_target_connect(self, conn, addr):
@@ -53,70 +53,69 @@ class AnchorLogic:
     def start_ranging(self):
         if not self.is_connected: return False
         self.running = True
+        # 重置滤波器
+        self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
+        self.raw_history.clear()
         return True
 
     def stop_ranging(self):
         self.running = False
 
     def get_health_status(self):
-        try:
-            return {"audio_ok": True, "net_port": self.cfg.DEFAULT_PORT}
-        except Exception: return {"audio_ok": False}
+        return {"audio_ok": True}
 
     def update_config(self, new_cfg):
+        if 'rec_duration' in new_cfg:
+            self.cfg.REC_DURATION = float(new_cfg['rec_duration'])
+
+    def _flush_socket(self):
+        if not self.net.client_conn: return
         try:
-            regen_needed = False
-            if 'rec_duration' in new_cfg:
-                self.cfg.REC_DURATION = float(new_cfg['rec_duration'])
-            
-            if 'peak_threshold' in new_cfg:
-                self.peak_threshold = float(new_cfg['peak_threshold'])
-                logger.info(f"Threshold set to {self.peak_threshold}")
-
-            if 'f_start' in new_cfg:
-                self.cfg.F_START = float(new_cfg['f_start'])
-                regen_needed = True
-            
-            if 'f_end' in new_cfg:
-                self.cfg.F_END = float(new_cfg['f_end'])
-                regen_needed = True
-
-            if regen_needed:
-                self._regenerate_signal()
-                
-            logger.info("Config updated successfully")
-        except Exception as e:
-            logger.error(f"Config Update Failed: {e}")
+            self.net.client_conn.settimeout(0.005) 
+            while True:
+                data = self.net.client_conn.recv(4096)
+                if not data: break
+        except (socket.timeout, BlockingIOError, OSError):
+            pass 
+        finally:
+            self.net.client_conn.settimeout(None)
 
     def _loop(self):
-        logger.info("Anchor Loop Started (Precision Stream Mode)")
+        logger.info("Anchor Loop Started (Robust & FFT Ready)")
+        
+        config_synced = False
+        consecutive_errors = 0
         
         while True:
             if not self.running or not self.is_connected:
+                config_synced = False
                 time.sleep(0.1)
                 continue
             
             try:
                 if self.state == "INIT_RANGING":
-                    # 1. 协商与发令
-                    target_delay = self.cfg.TARGET_DELAY 
+                    self._flush_socket()
+
+                    target_delay = self.cfg.TARGET_DELAY
                     
-                    self.net.send_to_target({
-                        "cmd": "CONFIG", 
-                        "mode": "CHIRP", 
-                        "reply_delay": target_delay,
-                        "f_start": self.cfg.F_START,
-                        "f_end": self.cfg.F_END
-                    })
-                    time.sleep(0.05)
+                    # 1. 智能发令
+                    if not config_synced:
+                        self.net.send_to_target({
+                            "cmd": "CONFIG", 
+                            "mode": "CHIRP", 
+                            "reply_delay": target_delay,
+                            "f_start": self.cfg.F_START,
+                            "f_end": self.cfg.F_END
+                        })
+                        config_synced = True
+                        time.sleep(0.1) 
+                    
                     self.net.send_to_target({"cmd": "START_RANGING"})
                     
-                    # 2. [关键更改] 执行原子化测距 (Stream Counting)
-                    # Anchor 是发起者，所以 delay=0 (立即播放)
-                    # 录音时长 = Target反应延迟 + 信号长 + 冗余
-                    rec_duration = target_delay + 2.0
+                    # 2. 录音
+                    # 保持宽裕的录音时长，优先保证信号捕获
+                    rec_duration = target_delay + 1.2
                     
-                    # 使用低音量防止削波 (NCC 对低音量很鲁棒)
                     raw_recording = self.audio.measure_precision_sequence(
                         signal_to_play=self.sig_anchor * 0.8, 
                         delay_seconds=0.0, 
@@ -125,54 +124,43 @@ class AnchorLogic:
                     
                     if len(raw_recording) == 0:
                         logger.warning("Audio IO Failed")
-                        time.sleep(1.0)
+                        time.sleep(0.5)
                         continue
                     
-                    # === 3. DSP: 提取 2 个时间戳 ===
-                    
-                    # A. 寻找 Self (T_A_Tx)
-                    # 既然我们是 delay=0 播放，Anchor 信号应该就在录音开头 (加上硬件延迟)
+                    # 3. DSP 处理 (5ms 盲区)
                     idx_a_tx, val_a_tx = self.processor.find_peak(
-                        raw_recording, 
-                        self.sig_anchor, 
-                        min_delay_sec=0
+                        raw_recording, self.sig_anchor, min_delay_sec=0.005
                     )
 
-                    # B. 寻找 Target (T_A_Rx)
-                    # Target 信号应该在 target_delay 之后到达
                     idx_a_rx, val_a_rx = self.processor.find_peak(
-                        raw_recording, 
-                        self.sig_target, 
-                        min_delay_sec=target_delay - 0.1
+                        raw_recording, self.sig_target, min_delay_sec=target_delay + 0.005
                     )
 
-                    # [Debug] 打印相似度 (0.0 - 1.0)
-                    logger.info(f"[DSP] SelfSim={val_a_tx:.2f} RemSim={val_a_rx:.2f}")
-
-                    if val_a_tx < self.peak_threshold: idx_a_tx = None
-                    if val_a_rx < self.peak_threshold: idx_a_rx = None
-
-                    # 4. 可视化 (降低频率)
+                    # === [关键修复] 可视化推送 (波形 + FFT) ===
                     if np.random.rand() < 0.3:
+                        # A. 推送时域波形
                         vis_wave = raw_recording[::100].tolist() 
                         self.emit('waveform_update', {'data': vis_wave})
                         
-                        q_rep = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
-                        s_step = max(1, len(q_rep['spectrum_mag']) // 100)
-                        self.emit('spectrum_update', {
-                            'freqs': q_rep['freqs'][::s_step].tolist(),
-                            'mags': q_rep['spectrum_mag'][::s_step].tolist()
-                        })
+                        # B. 推送频域 (FFT)
+                        q_report = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
+                        if len(q_report) > 0:
+                            # 降采样，防止前端卡顿
+                            s_step = max(1, len(q_report['spectrum_mag']) // 100)
+                            self.emit('spectrum_update', {
+                                'freqs': q_report['freqs'][::s_step].tolist(),
+                                'mags': q_report['spectrum_mag'][::s_step].tolist()
+                            })
 
-                    # 5. 等待 Target 数据
+                    # 4. 接收数据
                     target_data = None
                     try:
-                        self.net.client_conn.settimeout(2.0)
+                        self.net.client_conn.settimeout(1.5) 
                         target_data = self.net.recv_json(self.net.client_conn)
                         self.net.client_conn.settimeout(None)
                     except Exception: pass
 
-                    # 6. 最终计算
+                    # 5. 计算与滤波
                     if idx_a_tx is not None and idx_a_rx is not None and \
                        target_data and 'delta_t' in target_data:
                         
@@ -182,31 +170,53 @@ class AnchorLogic:
                         
                         raw_dist = (self.cfg.SOUND_SPEED / 2.0) * (delta_time_a - delta_time_b)
                         raw_dist -= self.cfg.DISTANCE_OFFSET_CM
-                        if raw_dist < 0: raw_dist = 0
                         
-                        # 卡尔曼滤波
-                        filtered_dist = self.kalman.filter(raw_dist)
-                        
-                        logger.info(f"TWR: Raw={raw_dist:.1f}cm -> Filtered={filtered_dist:.1f}cm")
-                        
-                        res = {
-                            'valid': True,
-                            'distance': round(filtered_dist, 2),
-                            'delta_a': round(delta_time_a * 1000, 2),
-                            'delta_b': round(delta_time_b * 1000, 2),
-                            'ts_info': f"Sim:{val_a_tx:.2f}/{val_a_rx:.2f}",
-                            'timestamp': datetime.now().strftime("%H:%M:%S")
-                        }
-                        self.emit('result_update', res)
-                        self.net.send_to_target(res)
+                        if 0 <= raw_dist <= 3000:
+                            # 滑动中值滤波
+                            self.raw_history.append(raw_dist)
+                            if len(self.raw_history) >= 3:
+                                median_dist = np.median(self.raw_history)
+                            else:
+                                median_dist = raw_dist
+                            
+                            # 卡尔曼滤波
+                            filtered_dist = self.kalman.filter(median_dist)
+                            consecutive_errors = 0
+                            
+                            logger.info(f"TWR: Raw={raw_dist:.1f} -> Med={median_dist:.1f} -> Filt={filtered_dist:.1f}")
+                            
+                            res = {
+                                'valid': True,
+                                'distance': round(filtered_dist, 2),
+                                'delta_a': round(delta_time_a * 1000, 2),   
+                                'delta_b': round(delta_time_b * 1000, 2),   
+                                'ts_info': f"Sim:{val_a_tx:.2f}/{val_a_rx:.2f}",
+                                'timestamp': datetime.now().strftime("%H:%M:%S") 
+                            }
+                            self.emit('result_update', res)
+                            self.net.send_to_target(res)
+                        else:
+                            logger.warning(f"Reject Outlier: {raw_dist:.1f}cm")
+                            consecutive_errors += 1
+                            self.emit('result_update', {'valid': False, 'msg': 'Outlier'})
+
                     else:
-                        logger.warning("Ranging Failed: Low Similarity")
-                        self.emit('result_update', {'valid': False, 'msg': 'Low Signal'})
+                        consecutive_errors += 1
+                        msg = "Low Signal" if (idx_a_rx is None) else "Net Loss"
+                        if consecutive_errors % 5 == 0:
+                            logger.warning(f"Ranging Failed: {msg}")
+                        self.emit('result_update', {'valid': False, 'msg': msg})
+
+                    # 自动重置逻辑
+                    if consecutive_errors > 5:
+                        self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
+                        self.raw_history.clear()
+                        consecutive_errors = 0
 
                 elif self.state == "TRACKING":
                     pass
 
-                time.sleep(0.5) 
+                time.sleep(0.01)
 
             except Exception as e:
                 logger.error(f"Loop Error: {e}")
