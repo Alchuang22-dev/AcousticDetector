@@ -3,8 +3,8 @@ import os
 
 # Audio Settings
 SAMPLE_RATE = 48000
-CHIRP_DURATION = 0.1
-RECORD_DURATION = 0.6
+CHIRP_DURATION = 0.2
+RECORD_DURATION = 1.2
 
 # 频率设置 
 ANCHOR_F_START = 2000
@@ -14,7 +14,7 @@ TARGET_F_START = 6000
 TARGET_F_END = 8000
 
 # Timing
-TARGET_WAIT_TIME = 0.3
+TARGET_WAIT_TIME = 0.6
 # [新增] 近场盲区 (秒)。防止直接耦合的电信号或极近的反射误触发
 BLIND_ZONE_DURATION = 0.005 
 
