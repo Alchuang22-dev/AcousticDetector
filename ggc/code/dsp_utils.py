@@ -193,7 +193,7 @@ def is_calibration_default():
 def calculate_distance(delta_anchor, delta_target, use_calibration=True):
     # 基础公式: d = c * (dt_target - dt_anchor) / 2
     raw_time_diff = (delta_target - delta_anchor) / 2.0
-    dist = config.SOUND_SPEED * raw_time_diff
+    dist = config.SPEED_OF_SOUND * raw_time_diff
     
     if not use_calibration or len(_calibration_data) < 2:
         return dist
