@@ -20,7 +20,7 @@ class AudioConfig:
     playback_gain: float = 0.80
     input_channels: int = 1
     output_channels: int = 1
-    device: tuple[int, int] | int | None = (1, 2)
+    device: int | None = None          # 声卡索引, None 表默认设备
 
 
 @dataclass
