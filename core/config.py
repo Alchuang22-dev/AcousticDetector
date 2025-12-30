@@ -33,16 +33,16 @@ class DetectionWindow:
 class ProcessingConfig:
     # 针对不同角色/模板的期望检测窗口，避免多路径干扰
     anchor_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.25, 0.45)
+        default_factory=lambda: DetectionWindow(0.15, 0.45)
     )
     anchor_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.95, 1.20)
+        default_factory=lambda: DetectionWindow(0.35, 0.85)
     )
     target_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.25, 0.40)
+        default_factory=lambda: DetectionWindow(0.50, 0.90)
     )
     target_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.95, 1.15)
+        default_factory=lambda: DetectionWindow(1.00, 1.40)
     )
     correlation_threshold: float = 0.15
     # taper_alpha: float = 0.2
@@ -66,7 +66,7 @@ class NetworkConfig:
     target_ip: str = "192.168.1.101"    # 目标设备 IP（锚节点配置）
     anchor_ip: str = "192.168.1.100"    # 锚节点 IP（目标节点配置）
     start_guard: float = 0.5            # start_round 后锚节点等待时间
-    round_timeout: float = 5.0         # 等待对端结果超时时间
+    round_timeout: float = 5.0          # 等待对端结果超时时间
 
 
 @dataclass

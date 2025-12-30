@@ -267,6 +267,12 @@ class TargetApp:
             print(f"[Target] Running engine for round {round_id}")
             playback = self.engine.signal_bank.build_playback_wave(ROLE_TARGET, audio_cfg)
             recording = self.engine.front_end.play_and_record(playback)
+            
+            max_amp = np.max(np.abs(recording))
+            print(f"[DEBUG] Max Amplitude: {max_amp:.6f}")
+            if max_amp < 0.001:
+                print("[ERROR] Recoring is close to silence! Check microphone accessibility or try again。")
+            
             self.root.after(0, self._update_waveform, recording.copy())
             result = analyze_round(
                 ROLE_TARGET,

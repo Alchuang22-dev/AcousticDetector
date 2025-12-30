@@ -58,6 +58,32 @@ def _slice_window(data: np.ndarray, fs: int, window) -> tuple[np.ndarray, int]:
     if end - start <= 0:
         raise ValueError("Invalid detection window, please check config.")
     return data[start:end], start
+
+
+def apply_bandpass_filter(
+    data: np.ndarray, 
+    fs: int, 
+    lowcut: float = 1000.0, 
+    highcut: float = 8000.0, 
+    order: int = 4
+) -> np.ndarray:
+    nyq = 0.5 * fs
+    low = lowcut / nyq
+    high = highcut / nyq
+    if low <= 0: low = 0.001
+    if high >= 1: high = 0.999
+    
+    sos = butter(order, [low, high], btype='band', output='sos')
+    filtered = sosfilt(sos, data)
+    return filtered
+
+
+def normalize_signal(data: np.ndarray) -> np.ndarray:
+    max_val = np.max(np.abs(data))
+    if max_val > 1.0:
+        print(f"  [Info] Signal clipping detected (max={max_val:.2f}), normalizing...")
+        return data / max_val
+    return data
   
   
 def _quadratic_interpolation(data: np.ndarray, idx: int) -> float:
@@ -89,6 +115,7 @@ def detect_chirp(
     N = len(template)
     M = len(segment)
     if M < N:
+        print(f"  [Warn] Segment length {M} < Template length {N} in window {window.start}-{window.end}")
         return DetectionResult(0.0, 0.0, 0)
 
     # 2. Compute cross-correlation (mode='valid' gives length M - N + 1)
@@ -162,6 +189,14 @@ def analyze_round(
         remote_win = proc_cfg.target_remote_window
         
     print(f"--- Analyzing Round ({role.upper()}) ---")
+    
+    clean_recording = apply_bandpass_filter(
+        recording, 
+        audio_cfg.sample_rate, 
+        lowcut=1000.0, 
+        highcut=8000.0
+    )
+    clean_recording = normalize_signal(clean_recording)
 
     tpl_self = templates[0] if role == ROLE_ANCHOR else templates[0]
     tpl_remote = templates[1] if role == ROLE_ANCHOR else templates[1]
