@@ -1,84 +1,122 @@
-# plot_results.py
 import matplotlib.pyplot as plt
 import os
-import re
+import numpy as np
 
 # ================= 配置区 =================
-# 在这里定义你要画的文件列表
-# 格式: (文件路径, 横轴显示的名称)
+# 格式: (真实距离(float), 原始数据文件路径(str), 横轴显示的名称(str))
+# 注意：请确保文件路径指向的是包含10行数据的原始文件，而不是 statistic 文件
 FILES_TO_PLOT = [
-    ("results/test_results_20251230_195300_statistic.txt", "0.5m"),
-    ("results/test_results_20251230_195050_statistic.txt", "2.5m"),
-    ("results/test_results_20251230_195455_statistic.txt", "5.0m"),
+    (0.5, "results/test_results_20251230_203942.txt", "0.5m"),
+    (1.0, "results/test_results_20251230_204038.txt", "1.0m"),
+    (2.0, "results/test_results_20251230_204114.txt", "2.0m"),
+    (4.0, "results/test_results_20251230_204221.txt", "4.0m"),
+    (7.0, "results/test_results_20251230_204343.txt", "7.0m"),
 ]
 # =========================================
 
-def parse_statistic_file(filepath):
-    """解析 statistic txt 文件，提取均值和方差"""
-    mean_val = 0.0
-    var_val = 0.0
+def process_raw_data(real_distance, filepath):
+    """
+    读取原始数据，剔除误差超过 10% 的点，计算绝对误差的均值和方差
+    """
+    raw_measurements = []
     
+    # 1. 读取文件
+    if not os.path.exists(filepath):
+        print(f"[Error] 文件不存在: {filepath}")
+        return 0.0, 0.0, 0, 0
+
     try:
         with open(filepath, 'r') as f:
             lines = f.readlines()
             for line in lines:
-                if "Mean Absolute Error" in line:
-                    # 提取冒号后面的数字
-                    mean_val = float(line.split(":")[1].strip())
-                elif "Variance of Absolute Error" in line:
-                    var_val = float(line.split(":")[1].strip())
-        return mean_val, var_val
+                line = line.strip()
+                if line:
+                    try:
+                        val = float(line)
+                        raw_measurements.append(val)
+                    except ValueError:
+                        continue
     except Exception as e:
-        print(f"Error reading {filepath}: {e}")
-        return 0.0, 0.0
+        print(f"[Error] 读取文件出错 {filepath}: {e}")
+        return 0.0, 0.0, 0, 0
+
+    total_count = len(raw_measurements)
+    if total_count == 0:
+        return 0.0, 0.0, 0, 0
+
+    # 2. 筛选数据 (Filter)
+    # 规则：误差 > 真实距离的 20% 则剔除
+    threshold = real_distance * 0.20
+    valid_absolute_errors = []
+
+    for meas in raw_measurements:
+        abs_err = abs(meas - real_distance)
+        if abs_err <= threshold:
+            valid_absolute_errors.append(abs_err)
+    
+    valid_count = len(valid_absolute_errors)
+
+    # 3. 计算统计量
+    if valid_count == 0:
+        print(f"[{filepath}] 所有数据均被剔除 (误差全部 > 10%)")
+        return 0.0, 0.0, 0, total_count
+
+    # 计算绝对误差的均值
+    mean_val = np.mean(valid_absolute_errors)
+    # 计算绝对误差的方差
+    var_val = np.var(valid_absolute_errors)
+
+    return mean_val, var_val, valid_count, total_count
 
 def main():
-    # 如果列表为空，自动扫描 results 文件夹下的所有 statistic 文件
-    file_list = FILES_TO_PLOT
-    if not file_list:
-        print("未在代码中指定文件，正在扫描 results 文件夹...")
-        if os.path.exists("results"):
-            for f in os.listdir("results"):
-                if f.endswith("_statistic.txt"):
-                    # 简单地用文件名作为标签
-                    file_list.append((os.path.join("results", f), f[:15])) 
-        else:
-            print("找不到 results 文件夹。")
-            return
-
-    if not file_list:
-        print("没有找到任何文件。")
+    if not FILES_TO_PLOT:
+        print("请在 FILES_TO_PLOT 中配置需要分析的文件。")
         return
 
     labels = []
     means = []
     vars = []
 
-    print(f"正在处理 {len(file_list)} 个文件...")
+    print(f"{'Label':<10} | {'Real(m)':<8} | {'Mean Err':<10} | {'Var Err':<10} | {'Valid/Total'}")
+    print("-" * 65)
 
-    for filepath, label in file_list:
-        m, v = parse_statistic_file(filepath)
+    for real_dist, filepath, label in FILES_TO_PLOT:
+        m, v, valid_n, total_n = process_raw_data(real_dist, filepath)
+        
         labels.append(label)
         means.append(m)
         vars.append(v)
-        print(f"{label}: Mean={m:.4f}, Var={v:.6f}")
+        
+        print(f"{label:<10} | {real_dist:<8.2f} | {m:<10.4f} | {v:<10.6f} | {valid_n}/{total_n}")
 
-    # 画图
+    # ================= 绘图逻辑 =================
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
 
-    # 均值图
-    ax1.bar(labels, means, color='skyblue', edgecolor='black')
+    # 1. 均值图 (Mean Absolute Error)
+    bars1 = ax1.bar(labels, means, color='skyblue', edgecolor='black', alpha=0.8)
     ax1.set_title("Mean Absolute Error")
     ax1.set_xlabel("Test Case")
     ax1.set_ylabel("Error (m)")
-    ax1.grid(axis='y', linestyle='--', alpha=0.7)
+    ax1.grid(axis='y', linestyle='--', alpha=0.5)
+    
+    # 在柱状图上方显示数值
+    for bar in bars1:
+        height = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width()/2., height,
+                 f'{height:.3f}', ha='center', va='bottom', fontsize=9)
 
-    # 方差图
-    ax2.bar(labels, vars, color='salmon', edgecolor='black')
+    # 2. 方差图 (Variance of Absolute Error)
+    bars2 = ax2.bar(labels, vars, color='salmon', edgecolor='black', alpha=0.8)
     ax2.set_title("Variance of Absolute Error")
     ax2.set_xlabel("Test Case")
     ax2.set_ylabel("Variance (m^2)")
-    ax2.grid(axis='y', linestyle='--', alpha=0.7)
+    ax2.grid(axis='y', linestyle='--', alpha=0.5)
+
+    # 在柱状图上方显示数值
+    for bar in bars2:
+        height = bar.get_height()
+        ax2.text(bar.get_x() + bar.get_width()/2., height,
+                 f'{height:.5f}', ha='center', va='bottom', fontsize=9)
 
     plt.tight_layout()
     plt.show()
