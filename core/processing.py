@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import time
 import numpy as np
-from scipy.signal import correlate, find_peaks
+from scipy.signal import correlate, find_peaks, butter, sosfilt
 
 from .config import (
     ROLE_ANCHOR,

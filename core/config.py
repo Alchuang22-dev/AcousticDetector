@@ -33,13 +33,13 @@ class DetectionWindow:
 class ProcessingConfig:
     # 针对不同角色/模板的期望检测窗口，避免多路径干扰
     anchor_self_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.15, 0.45)
+        default_factory=lambda: DetectionWindow(0.30, 0.60)
     )
     anchor_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.35, 0.85)
+        default_factory=lambda: DetectionWindow(0.70, 1.10)
     )
     target_remote_window: DetectionWindow = field(
-        default_factory=lambda: DetectionWindow(0.50, 0.90)
+        default_factory=lambda: DetectionWindow(0.40, 0.90)
     )
     target_self_window: DetectionWindow = field(
         default_factory=lambda: DetectionWindow(1.00, 1.40)
