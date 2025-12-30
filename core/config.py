@@ -20,7 +20,7 @@ class AudioConfig:
     playback_gain: float = 0.80
     input_channels: int = 1
     output_channels: int = 1
-    device: int | None = None          # 声卡索引, None 表默认设备
+    device: tuple[int, int] | int | None = None  # 声卡索引, None 表默认设备
 
 
 @dataclass
@@ -55,7 +55,7 @@ class CalibrationConfig:
     sound_speed: float = 343.0          # m/s，可根据温湿度修正
     d_aa: float = 0.035                 # 扬声器-麦克风间距 (锚) m
     d_bb: float = 0.035                 # 扬声器-麦克风间距 (目标) m
-    anchor_system_delay: float = 0.0984
+    anchor_system_delay: float = 0.0
     target_system_delay: float = 0.0
 
 

@@ -5,6 +5,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 import numpy as np
+import sounddevice as sd
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
@@ -43,7 +44,14 @@ class AnchorApp:
         self.distance_var = tk.StringVar(value="-- m")
         self.fps_var = tk.StringVar(value="FPS: --")
         self.target_ip_var = tk.StringVar(value="")
+        
+        self.input_device_var = tk.StringVar()
+        self.output_device_var = tk.StringVar()
+        self.device_map_in = {}
+        self.device_map_out = {}
+        
         self._build_ui()
+        self._refresh_audio_devices()
 
         self.logger = MeasurementLogger(log_cfg)
         signals = build_signal_bank(audio_cfg, proc_cfg)
@@ -83,6 +91,23 @@ class AnchorApp:
             foreground="blue"
         ).pack(side="left", padx=8)
         
+        # --- Audio Device Selection UI ---
+        audio_frame = ttk.LabelFrame(main, text="Audio Settings", padding=8)
+        audio_frame.pack(fill="x", pady=(0, 12))
+        
+        ttk.Label(audio_frame, text="Input (Mic):").grid(row=0, column=0, sticky="w")
+        self.combo_in = ttk.Combobox(audio_frame, textvariable=self.input_device_var, state="readonly", width=40)
+        self.combo_in.grid(row=0, column=1, padx=5, sticky="ew")
+        self.combo_in.bind("<<ComboboxSelected>>", self._on_device_changed)
+
+        ttk.Label(audio_frame, text="Output (Spk):").grid(row=1, column=0, sticky="w")
+        self.combo_out = ttk.Combobox(audio_frame, textvariable=self.output_device_var, state="readonly", width=40)
+        self.combo_out.grid(row=1, column=1, padx=5, sticky="ew")
+        self.combo_out.bind("<<ComboboxSelected>>", self._on_device_changed)
+        
+        ttk.Button(audio_frame, text="Refresh", command=self._refresh_audio_devices).grid(row=0, column=2, rowspan=2, padx=5)
+        # ---------------------------------
+        
         # Target IP input
         ip_frame = ttk.Frame(main)
         ip_frame.pack(fill="x", pady=(0, 12))
@@ -109,6 +134,67 @@ class AnchorApp:
         self.start_btn = ttk.Button(btn_frame, text="Start Ranging", command=self.start, state="disabled")
         self.start_btn.grid(row=0, column=0, padx=8)
         ttk.Button(btn_frame, text="Stop Ranging", command=self.stop).grid(row=0, column=1, padx=8)
+        
+    def _refresh_audio_devices(self) -> None:
+        try:
+            devices = sd.query_devices()
+            host_api_idx = sd.default.hostapi
+            
+            in_list = []
+            out_list = []
+            self.device_map_in = {}
+            self.device_map_out = {}
+
+            default_in = sd.default.device[0]
+            default_out = sd.default.device[1]
+            
+            sel_in = ""
+            sel_out = ""
+
+            for idx, dev in enumerate(devices):
+                name = dev['name']
+                if dev['hostapi'] != host_api_idx:
+                    continue
+                    
+                label = f"{idx}: {name}"
+                
+                if dev['max_input_channels'] > 0:
+                    in_list.append(label)
+                    self.device_map_in[label] = idx
+                    if idx == default_in:
+                        sel_in = label
+                
+                if dev['max_output_channels'] > 0:
+                    out_list.append(label)
+                    self.device_map_out[label] = idx
+                    if idx == default_out:
+                        sel_out = label
+
+            self.combo_in['values'] = in_list
+            self.combo_out['values'] = out_list
+            
+            if sel_in and not self.input_device_var.get():
+                self.combo_in.set(sel_in)
+            if sel_out and not self.output_device_var.get():
+                self.combo_out.set(sel_out)
+                
+            self._on_device_changed()
+            
+        except Exception as e:
+            messagebox.showerror("Audio Error", f"Failed to query devices: {e}")
+
+    def _on_device_changed(self, event=None) -> None:
+        in_label = self.input_device_var.get()
+        out_label = self.output_device_var.get()
+        
+        in_idx = self.device_map_in.get(in_label)
+        out_idx = self.device_map_out.get(out_label)
+        
+        if in_idx is not None and out_idx is not None:
+            audio_cfg.device = (in_idx, out_idx)
+            print(f"[Anchor] Audio device updated: Input={in_idx}, Output={out_idx}")
+        else:
+            print("[Anchor] Waiting for valid device selection...")
 
     def _setup_waveform_plot(self):
         if hasattr(self, 'canvas'):
