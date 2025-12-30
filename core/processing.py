@@ -29,7 +29,6 @@ def _slice_window(data: np.ndarray, fs: int, window) -> tuple[np.ndarray, int]:
   
   
 def _quadratic_interpolation(data: np.ndarray, idx: int) -> float:
-    # 边界检查
     if idx <= 0 or idx >= len(data) - 1:
         return float(idx)
 
@@ -37,7 +36,6 @@ def _quadratic_interpolation(data: np.ndarray, idx: int) -> float:
     beta = data[idx]
     gamma = data[idx + 1]
 
-    # 防止分母为0
     denominator = alpha - 2 * beta + gamma
     if abs(denominator) < 1e-9:
         return float(idx)

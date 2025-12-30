@@ -1,0 +1,3 @@
+Real Distance: 1.8
+Mean Absolute Error: 1.1674399999999998
+Variance of Absolute Error: 0.06789100439999998
