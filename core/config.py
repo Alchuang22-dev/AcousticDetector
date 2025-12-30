@@ -20,7 +20,7 @@ class AudioConfig:
     playback_gain: float = 0.80
     input_channels: int = 1
     output_channels: int = 1
-    device: int | None = None          # 声卡索引, None 表默认设备
+    device: tuple[int, int] | int | None = (1, 2)
 
 
 @dataclass
@@ -44,16 +44,16 @@ class ProcessingConfig:
     target_self_window: DetectionWindow = field(
         default_factory=lambda: DetectionWindow(0.95, 1.15)
     )
-    correlation_threshold: float = 8.0   # 归一化互相关 SNR 阈值
-    taper_alpha: float = 0.2             # Tukey 窗系数
-    anchor_band: tuple = (7500.0, 8500.0)
-    target_band: tuple = (5500.0, 6500.0)
+    correlation_threshold: float = 0.15
+    # taper_alpha: float = 0.2
+    anchor_band: tuple = (1500.0, 3500.0)
+    target_band: tuple = (4500.0, 6500.0)
 
 
 @dataclass
 class CalibrationConfig:
     sound_speed: float = 343.0          # m/s，可根据温湿度修正
-    d_aa: float = 0.0535                # 扬声器-麦克风间距 (锚) m
+    d_aa: float = 0.035                 # 扬声器-麦克风间距 (锚) m
     d_bb: float = 0.035                 # 扬声器-麦克风间距 (目标) m
     anchor_system_delay: float = 0.0984
     target_system_delay: float = 0.0

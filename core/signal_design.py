@@ -12,7 +12,7 @@ class SignalBank:
     chirp_duration: float
     anchor_band: tuple[float, float]
     target_band: tuple[float, float]
-    taper_alpha: float
+    # taper_alpha: float
     gain: float
 
     def __post_init__(self) -> None:
@@ -57,6 +57,6 @@ def build_signal_bank(audio_cfg: AudioConfig, proc_cfg: ProcessingConfig) -> Sig
         chirp_duration=audio_cfg.chirp_duration,
         anchor_band=proc_cfg.anchor_band,
         target_band=proc_cfg.target_band,
-        taper_alpha=proc_cfg.taper_alpha,
+        # taper_alpha=proc_cfg.taper_alpha,
         gain=audio_cfg.playback_gain,
     )
