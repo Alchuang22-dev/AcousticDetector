@@ -1,3 +1,4 @@
+# target_app.py
 import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
@@ -21,12 +22,12 @@ class TargetApp:
         self.root.geometry("650x750")
         
         self.comm = comms.TargetComms()
-        self.is_running_task = False
+        self.is_running_task = False # 统一控制循环标志
         self.stop_event = threading.Event()
         
+        # 任务模式: 'loop', 'auto_test', 'calibration'
         self.current_mode = None
-        self.calib_results = []
-        self.test_results = []
+        self.calib_results = [] # 临时存储校准的5次数据
         
         # 1. 准备信号
         self.chirp_own = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
@@ -43,12 +44,12 @@ class TargetApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         
     def _setup_ui(self):
-        # --- UI 代码保持完全一致 ---
         frame = ttk.Frame(self.root, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         
         ttk.Label(frame, text="Target Node (Client)", font=("Arial", 14, "bold")).pack(pady=5)
         
+        # --- 连接控制区 ---
         conn_frame = ttk.Labelframe(frame, text="Connection Setup", padding="10")
         conn_frame.pack(fill=tk.X, pady=5)
         
@@ -60,6 +61,7 @@ class TargetApp:
         self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self.connect_anchor)
         self.connect_btn.pack(side=tk.LEFT, padx=5)
 
+        # --- 实验设置区 ---
         exp_frame = ttk.Labelframe(frame, text="Settings", padding="10")
         exp_frame.pack(fill=tk.X, pady=5)
 
@@ -68,21 +70,26 @@ class TargetApp:
         self.real_dist_entry.insert(0, "1.0")
         self.real_dist_entry.pack(side=tk.LEFT, padx=5)
 
+        # --- 控制区 ---
         ctrl_frame = ttk.Frame(frame)
         ctrl_frame.pack(pady=10)
         
+        # 1. 校准按钮 (原 Continuous Loop)
         self.calib_btn = ttk.Button(ctrl_frame, text="Calibration (5x)", command=self.start_calibration, state=tk.DISABLED)
         self.calib_btn.pack(side=tk.LEFT, padx=5)
         
+        # 2. 自动测试按钮
         self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (10x)", command=self.start_auto_test, state=tk.DISABLED)
         self.auto_btn.pack(side=tk.LEFT, padx=5)
 
+        # 3. 停止按钮
         self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_task, state=tk.DISABLED)
         self.stop_btn.pack(side=tk.LEFT, padx=5)
         
         self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 20, "bold"), foreground="green")
         self.result_label.pack(pady=10)
         
+        # 绘图
         self.fig = Figure(figsize=(5, 3), dpi=100)
         self.ax = self.fig.add_subplot(111)
         self.canvas = FigureCanvasTkAgg(self.fig, master=frame)
@@ -108,7 +115,9 @@ class TargetApp:
             self.log(f"Connection Failed: {e}")
 
     def start_calibration(self):
+        """开始校准流程"""
         try:
+            # 验证输入是否为数字
             float(self.real_dist_entry.get())
         except ValueError:
             messagebox.showerror("Error", "Please enter a valid Real Distance first.")
@@ -119,8 +128,9 @@ class TargetApp:
         self._start_task_thread()
 
     def start_auto_test(self):
+        """开始自动测试流程"""
         self.current_mode = 'auto_test'
-        self.test_results = [] 
+        self.test_results = [] # 复用或新建列表
         self._start_task_thread()
 
     def _start_task_thread(self):
@@ -136,6 +146,7 @@ class TargetApp:
         self.stop_event.set()
 
     def _task_worker(self):
+        """统一的工作线程，根据 current_mode 决定行为"""
         counter = 0
         target_count = 0
         
@@ -159,6 +170,7 @@ class TargetApp:
                     self.test_results.append(dist)
                     self.log(f"Test Sample {counter}/{target_count}: {dist:.4f}m")
                 
+                # 检查是否完成任务
                 if counter >= target_count:
                     if self.current_mode == 'calibration':
                         self.process_calibration_data()
@@ -173,17 +185,20 @@ class TargetApp:
         self.root.after(0, self._reset_buttons)
 
     def process_calibration_data(self):
+        """处理校准数据：过滤离群值 -> 计算均值 -> 保存"""
         if not self.calib_results:
             return
 
         data = np.array(self.calib_results)
         median = np.median(data)
         
+        # 过滤离群值
+        # 保留那些与中位数之差小于阈值的数据
         valid_mask = np.abs(data - median) < config.CALIBRATION_DIFF_THRESHOLD
         clean_data = data[valid_mask]
         
         self.log(f"Raw: {data}")
-        self.log(f"Filtered: {clean_data}")
+        self.log(f"Filtered (Threshold={config.CALIBRATION_DIFF_THRESHOLD}m): {clean_data}")
         
         if len(clean_data) == 0:
             self.log("Error: All data points were outliers! Try again.")
@@ -193,20 +208,27 @@ class TargetApp:
         real_dist = float(self.real_dist_entry.get())
         
         self.log(f"Final Pair -> Real: {real_dist:.4f}, Measured: {avg_measured:.4f}")
+        
+        # 保存到 calibration_raw.json
         self.save_raw_calibration_pair(real_dist, avg_measured)
 
     def save_raw_calibration_pair(self, real, measured):
+        """将一组数据追加到 JSON 列表"""
         existing_data = []
+        
+        # 如果文件存在，先读取
         if os.path.exists(config.CALIBRATION_RAW_FILE):
             try:
                 with open(config.CALIBRATION_RAW_FILE, 'r') as f:
                     existing_data = json.load(f)
             except:
-                pass
+                pass # 文件损坏或为空，重新开始
         
+        # 追加新数据
         new_entry = {"real": real, "measured": measured, "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         existing_data.append(new_entry)
         
+        # 写入
         try:
             with open(config.CALIBRATION_RAW_FILE, 'w') as f:
                 json.dump(existing_data, f, indent=4)
@@ -216,6 +238,7 @@ class TargetApp:
             self.log(f"Save failed: {e}")
 
     def save_auto_test_results(self):
+        # ... (保持之前的代码不变) ...
         if not os.path.exists(config.RESULT_DIR):
             os.makedirs(config.RESULT_DIR)
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -248,6 +271,7 @@ class TargetApp:
         self.stop_btn.config(state=tk.DISABLED)
 
     def _run_measurement_cycle(self):
+        # ... (保持代码不变，与之前一致) ...
         try:
             if not self.comm.wait_for_server_ready(): return None
             self.comm.send_ready()

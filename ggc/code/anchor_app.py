@@ -1,3 +1,4 @@
+# anchor_app.py
 import tkinter as tk
 from tkinter import ttk
 import threading
@@ -7,8 +8,6 @@ import sounddevice as sd
 import scipy.io.wavfile as wavfile
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-import json
-import os
 
 import config
 import dsp_utils
@@ -26,18 +25,12 @@ class AnchorApp:
         self.beacon_active = False
         self.client_connected = False
         
-        # === 新增：加载校准参数 ===
-        self.calib_A = config.DEFAULT_A
-        self.calib_B = config.DEFAULT_B
-        self.calib_C = config.DEFAULT_C
-        self.load_calibration_params()
-        # ========================
-
         # 1. 准备信号
         self.chirp_own = dsp_utils.generate_chirp(config.ANCHOR_F_START, config.ANCHOR_F_END)
         self.chirp_target = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
         
-        # 2. 构建播放缓冲区
+        # 2. 构建播放缓冲区：Anchor 立即播放，所以 delay=0
+        # 数组长度必须等于 RECORD_DURATION，这样 playrec 才能同步结束
         self.playback_signal = dsp_utils.prepare_playback_signal(
             self.chirp_own * config.PLAY_GAIN, 
             config.RECORD_DURATION, 
@@ -47,27 +40,14 @@ class AnchorApp:
         self._setup_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         threading.Thread(target=self._server_loop, daemon=True).start()
-
-    def load_calibration_params(self):
-        """加载二次拟合参数"""
-        if os.path.exists(config.CALIBRATION_FILE):
-            try:
-                with open(config.CALIBRATION_FILE, 'r') as f:
-                    data = json.load(f)
-                    self.calib_A = data.get('A', config.DEFAULT_A)
-                    self.calib_B = data.get('B', config.DEFAULT_B)
-                    self.calib_C = data.get('C', config.DEFAULT_C)
-                print(f"Loaded Calibration: A={self.calib_A}, B={self.calib_B}, C={self.calib_C}")
-            except Exception as e:
-                print(f"Error loading calibration: {e}")
-
+        
     def _setup_ui(self):
-        # --- UI 代码保持完全一致 ---
         frame = ttk.Frame(self.root, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         
         ttk.Label(frame, text="Anchor Node (Server)", font=("Arial", 14, "bold")).pack(pady=5)
         
+        # 显示本机IP，方便Target连接
         hostname = socket.gethostname()
         local_ip = socket.gethostbyname(hostname)
         ttk.Label(frame, text=f"Host IP: {local_ip} (Tell Target this IP)", foreground="blue").pack()
@@ -81,6 +61,7 @@ class AnchorApp:
         self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 20, "bold"), foreground="darkblue")
         self.result_label.pack(pady=10)
 
+        # 频谱图
         self.fig = Figure(figsize=(5, 3), dpi=100)
         self.ax = self.fig.add_subplot(111)
         self.canvas = FigureCanvasTkAgg(self.fig, master=frame)
@@ -98,7 +79,7 @@ class AnchorApp:
         self.btn_beacon.config(text="Stop Ranging" if self.beacon_active else "Start Ranging Loop")
 
     def _server_loop(self):
-        self.comm.start_server()
+        self.comm.start_server() # 确保 comms.py 里 bind 的是 ('0.0.0.0', PORT)
         self.log(f"Server started on port {config.PORT}")
         
         while self.is_running:
@@ -112,16 +93,19 @@ class AnchorApp:
             
             if self.client_connected and self.beacon_active:
                 self._perform_measurement()
-                time.sleep(0.5)
+                time.sleep(0.5) # 测量间隔
             else:
                 time.sleep(0.1)
 
     def _perform_measurement(self):
         try:
+            # 1. 网络同步
             self.comm.send_ready()
             if not self.comm.wait_for_client_ready():
                 raise Exception("Client not ready")
 
+            # 2. 同步录放 (关键修改)
+            # blocking=True 意味着这行代码会执行 3.0秒 (RECORD_DURATION)
             recording = sd.playrec(
                 self.playback_signal, 
                 samplerate=config.SAMPLE_RATE, 
@@ -131,28 +115,25 @@ class AnchorApp:
             )
             audio_data = recording.flatten()
             
+            # 3. 信号处理
             t_own = dsp_utils.find_signal_start_time(audio_data, self.chirp_own)
             t_target = dsp_utils.find_signal_start_time(audio_data, self.chirp_target)
             
             delta_anchor = t_target - t_own
             
+            # 绘图
             self.root.after(0, lambda: self.update_plot(audio_data))
 
+            # 4. 交换数据
             delta_target = self.comm.recv_delta_target()
             if delta_target is None: return
 
-            # 1. 计算原始距离
-            raw_dist = dsp_utils.calculate_distance(delta_anchor, delta_target)
+            dist = dsp_utils.calculate_distance(delta_anchor, delta_target)
             
-            # 2. 应用二次拟合校准
-            # Dist = A*x^2 + B*x + C
-            corrected_dist = (self.calib_A * (raw_dist**2)) + (self.calib_B * raw_dist) + self.calib_C
+            self.root.after(0, lambda: self.result_label.config(text=f"Distance: {dist:.3f} m"))
+            self.log(f"DA:{delta_anchor:.4f}, DB:{delta_target:.4f} -> {dist:.3f}m")
             
-            # 3. 显示和发送
-            self.root.after(0, lambda: self.result_label.config(text=f"Distance: {corrected_dist:.3f} m"))
-            self.log(f"Raw: {raw_dist:.3f}m -> Corrected: {corrected_dist:.3f}m")
-            
-            self.comm.send_final_distance(corrected_dist)
+            self.comm.send_final_distance(dist)
             
         except Exception as e:
             self.log(f"Error: {e}")
@@ -162,7 +143,7 @@ class AnchorApp:
 
     def update_plot(self, audio):
         self.ax.clear()
-        self.ax.plot(audio[::10], color='gray', alpha=0.5)
+        self.ax.plot(audio[::10], color='gray', alpha=0.5) # 降采样绘图以提高速度
         self.ax.set_title("Recorded Audio Waveform")
         self.canvas.draw()
 
