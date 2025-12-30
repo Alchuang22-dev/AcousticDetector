@@ -7,10 +7,9 @@ import re
 # 在这里定义你要画的文件列表
 # 格式: (文件路径, 横轴显示的名称)
 FILES_TO_PLOT = [
-    # 示例 (请替换为你实际生成的 statistic 文件路径)
-    # ("results/test_results_20251229_100100_statistic.txt", "1.0m"),
-    # ("results/test_results_20251229_100200_statistic.txt", "2.0m"),
-    # ("results/test_results_20251229_100300_statistic.txt", "3.0m"),
+    ("results/test_results_20251230_195300_statistic.txt", "0.5m"),
+    ("results/test_results_20251230_195050_statistic.txt", "2.5m"),
+    ("results/test_results_20251230_195455_statistic.txt", "5.0m"),
 ]
 # =========================================
 
