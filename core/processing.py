@@ -1,6 +1,7 @@
 # core/processing.py
 from __future__ import annotations
 from dataclasses import dataclass
+import time
 import numpy as np
 from scipy.signal import correlate, find_peaks
 
@@ -18,6 +19,37 @@ class DetectionResult:
     time_sec: float
     snr: float
     peak_index: int
+    
+
+class KalmanFilter:
+    def __init__(self, R: float = 2.0, Q: float = 0.5, initial_value: float = 0.0):
+        self.x = np.array([[initial_value], [0.0]])
+        self.P = np.eye(2) * 10.0
+        self.R = R
+        self.Q = np.eye(2) * Q
+        self.H = np.array([[1.0, 0.0]])
+        self.last_time = time.time()
+
+    def filter(self, z: float) -> float:
+        current_time = time.time()
+        dt = current_time - self.last_time
+        if dt <= 0:
+            dt = 0.01
+        self.last_time = current_time
+
+        # Predict
+        F = np.array([[1.0, dt], [0.0, 1.0]])
+        self.x = F @ self.x
+        self.P = F @ self.P @ F.T + self.Q
+
+        # Update
+        y = z - self.H @ self.x
+        S = self.H @ self.P @ self.H.T + self.R
+        K = self.P @ self.H.T @ np.linalg.inv(S)
+        self.x = self.x + K * y
+        self.P = (np.eye(2) - K @ self.H) @ self.P
+
+        return float(self.x[0, 0])
 
 
 def _slice_window(data: np.ndarray, fs: int, window) -> tuple[np.ndarray, int]:
@@ -51,47 +83,58 @@ def detect_chirp(
     window,
     eps: float = 1e-9,
 ) -> DetectionResult:
+    # 1. Slice the recording according to the given window
     segment, offset = _slice_window(recording, fs, window)
-    corr = correlate(segment, template, mode="valid")
-    energy = np.linalg.norm(template) * np.linalg.norm(segment) + eps
-    norm_corr = corr / energy * len(template)
-    abs_corr = np.abs(norm_corr)
     
-    peaks, properties = find_peaks(abs_corr, height=0.0, distance=20)
-    peak_idx = 0
-    peak_val = 0.0
+    N = len(template)
+    M = len(segment)
+    if M < N:
+        return DetectionResult(0.0, 0.0, 0)
 
-    if len(peaks) > 0:
-        # 获取所有峰值的高度
-        heights = properties['peak_heights']
-        global_max_height = np.max(heights)
-        
-        # 认为直达波的强度至少应达到最强反射波的 60%，否则视为噪声。
-        threshold = global_max_height * 0.60
-        
-        # 筛选出所有“足够强”的峰值
-        candidate_indices = peaks[heights >= threshold]
-        
-        # 选择最早的那个峰值 (最小索引)
-        peak_idx = candidate_indices[0]
-        peak_val = float(abs_corr[peak_idx])
-    else:
-        # 如果找不到峰值（极端情况），回退到简单的 argmax
-        peak_idx = int(np.argmax(abs_corr))
-        peak_val = float(abs_corr[peak_idx])
-        
-    # 4. 亚采样插值 (Sub-sample refinement)
-    refined_idx = _quadratic_interpolation(abs_corr, peak_idx)
+    # 2. Compute cross-correlation (mode='valid' gives length M - N + 1)
+    corr = correlate(segment, template, mode="valid")
+
+    # 3. Compute local energy for NCC normalization
+    segment_sq = segment ** 2
+    window_ones = np.ones(N)
+    local_energy_sq = correlate(segment_sq, window_ones, mode="valid")
+    local_energy = np.sqrt(np.maximum(local_energy_sq, 1e-10))
+    template_energy = np.sqrt(np.sum(template ** 2))
+
+    # 4. Normalize to get NCC
+    ncc = corr / (local_energy * template_energy + 1e-10)
+    abs_ncc = np.abs(ncc)
+
+    # 5. Find peak in NCC
+    peak_idx = int(np.argmax(abs_ncc))
+    peak_val = float(abs_ncc[peak_idx])
+
+    # Threshold check
+    if peak_val < threshold:
+        print(f"  [Warn] Peak value {peak_val:.3f} < threshold {threshold}")
+
+    # 6. Parabolic interpolation for sub-sample precision
+    refined_idx = float(peak_idx)
+    if 0 < peak_idx < len(abs_ncc) - 1:
+        y0 = abs_ncc[peak_idx - 1]
+        y1 = abs_ncc[peak_idx]
+        y2 = abs_ncc[peak_idx + 1]
+        denom = 2 * (y0 - 2 * y1 + y2)
+        if abs(denom) > 1e-9:
+            delta = (y0 - y2) / denom
+            refined_idx = peak_idx + delta
+
+    # Convert index to time
+    final_time = (offset + refined_idx) / fs
     
-    noise_floor = float(np.std(abs_corr))
-    snr = peak_val / (noise_floor + eps)
-    time_sec = (offset + refined_idx) / fs
+    print(f"  Detection: win={window.start}-{window.end}s, "
+          f"t={final_time:.4f}s, NCC={peak_val:.3f}")
     
-    # Debug logging
-    print(f"  Detection: window={window.start:.2f}-{window.end:.2f}s, "
-          f"peak_time={time_sec:.4f}s, SNR={snr:.1f}")
-    
-    return DetectionResult(time_sec=time_sec, snr=snr, peak_index=offset + refined_idx)
+    return DetectionResult(
+        time_sec=final_time, 
+        snr=peak_val, 
+        peak_index=offset + int(refined_idx)
+    )
 
 
 @dataclass
@@ -120,23 +163,23 @@ def analyze_round(
         
     print(f"--- Analyzing Round ({role.upper()}) ---")
 
+    tpl_self = templates[0] if role == ROLE_ANCHOR else templates[0]
+    tpl_remote = templates[1] if role == ROLE_ANCHOR else templates[1]
+
     print(f"  > Searching SELF in {self_win.start}-{self_win.end}s...")
-    self_det = detect_chirp(recording, templates[0], audio_cfg.sample_rate, self_win)
+    self_det = detect_chirp(recording, tpl_self, audio_cfg.sample_rate, self_win, proc_cfg.correlation_threshold)
     
     print(f"  > Searching REMOTE in {remote_win.start}-{remote_win.end}s...")
-    remote_det = detect_chirp(recording, templates[1], audio_cfg.sample_rate, remote_win)
+    remote_det = detect_chirp(recording, tpl_remote, audio_cfg.sample_rate, remote_win, proc_cfg.correlation_threshold)
 
     # Anchor Delta = t_rx_from_target - t_rx_from_self
     # Target Delta = t_rx_from_self - t_rx_from_anchor
     if role == ROLE_ANCHOR:
         delta = remote_det.time_sec - self_det.time_sec
-        calc_str = f"{remote_det.time_sec:.6f} (remote) - {self_det.time_sec:.6f} (self)"
     else:
         delta = self_det.time_sec - remote_det.time_sec
-        calc_str = f"{self_det.time_sec:.6f} (self) - {remote_det.time_sec:.6f} (remote)"
     
     print(f"  > Result: Delta = {delta:.6f} s")
-    print(f"  > Formula: {calc_str}")
     print("-----------------------------------")
 
     return RoundAnalysis(
@@ -154,8 +197,11 @@ def compute_distance(
     target_delta: float,
     calib: CalibrationConfig,
 ) -> float:
-    """依据 D = c/2 * ((tA3 - tA1) - (tB3 - tB1)) + (dAA + dBB)/2"""
-    diff = anchor_delta - target_delta
+    corr_anchor_delta = anchor_delta + calib.anchor_system_delay
+    corr_target_delta = target_delta + calib.target_system_delay
+
+    diff = corr_anchor_delta - corr_target_delta
+    
     dist_raw = 0.5 * calib.sound_speed * diff
     offset = 0.5 * (calib.d_aa + calib.d_bb)
     final_dist = dist_raw + offset

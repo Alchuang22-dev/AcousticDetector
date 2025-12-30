@@ -22,7 +22,7 @@ class SignalBank:
     def _build_chirp(self, band: tuple[float, float]) -> np.ndarray:
         n_samples = int(self.sample_rate * self.chirp_duration)
         t = np.linspace(0, self.chirp_duration, n_samples, endpoint=False)
-        win = windows.tukey(n_samples, self.taper_alpha, sym=False)
+        win = np.hanning(n_samples)
         wave = chirp(
             t,
             f0=band[0],
@@ -30,6 +30,7 @@ class SignalBank:
             t1=self.chirp_duration,
             method="linear",
         )
+        wave = wave / np.max(np.abs(wave))
         return (wave * win * self.gain).astype(np.float32)
 
     def build_playback_wave(self, role: str, cfg: AudioConfig) -> np.ndarray:

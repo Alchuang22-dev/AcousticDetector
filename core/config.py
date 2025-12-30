@@ -17,7 +17,7 @@ class AudioConfig:
     anchor_emit_offset: float = 0.25   # 锚节点发声位置 (s)
     target_emit_offset: float = 0.95   # 目标节点发声位置 (s)
     chirp_duration: float = 0.10       # 线性调频时长 (s)
-    playback_gain: float = 0.75
+    playback_gain: float = 0.80
     input_channels: int = 1
     output_channels: int = 1
     device: int | None = None          # 声卡索引, None 表默认设备
@@ -53,8 +53,10 @@ class ProcessingConfig:
 @dataclass
 class CalibrationConfig:
     sound_speed: float = 343.0          # m/s，可根据温湿度修正
-    d_aa: float = 34                    # 扬声器-麦克风间距 (锚) m
+    d_aa: float = 0.0535                # 扬声器-麦克风间距 (锚) m
     d_bb: float = 0.035                 # 扬声器-麦克风间距 (目标) m
+    anchor_system_delay: float = 0.0984
+    target_system_delay: float = 0.0
 
 
 @dataclass

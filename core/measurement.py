@@ -1,6 +1,6 @@
 # core/measurement.py
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 import numpy as np
 
@@ -13,7 +13,7 @@ from .config import (
 )
 from .signal_design import SignalBank
 from .audio_io import AudioFrontEnd
-from .processing import analyze_round, compute_distance, RoundAnalysis
+from .processing import analyze_round, compute_distance, RoundAnalysis, KalmanFilter
 from .data_logger import MeasurementLogger
 
 
@@ -51,6 +51,7 @@ class MeasurementEngine:
 class DistanceSolver:
     calib_cfg: CalibrationConfig
     logger: Optional[MeasurementLogger] = None
+    kalman: KalmanFilter = field(default_factory=lambda: KalmanFilter(R=2.0, Q=0.5))
 
     def solve(
         self,
@@ -64,15 +65,26 @@ class DistanceSolver:
             target_delta=target_result.delta,
             calib=self.calib_cfg,
         )
+        
+        valid_dist = raw_distance
+        if raw_distance < -0.5: 
+            valid_dist = 0.0
+        elif raw_distance > 30.0:
+            valid_dist = 30.0
+            
+        filtered_distance = self.kalman.filter(valid_dist)
+        
+        print(f"[Solver] Raw={raw_distance:.3f}m -> Filtered={filtered_distance:.3f}m")
+
         if self.logger:
             self.logger.append(
                 role="anchor",
                 round_id=round_id,
-                distance=distance,
+                distance=filtered_distance,
                 delta_self=anchor_result.delta,
                 delta_remote=target_result.delta,
                 snr_self=anchor_result.snr_self,
                 snr_remote=target_result.snr_remote,
                 notes=notes,
             )
-        return distance
+        return filtered_distance
