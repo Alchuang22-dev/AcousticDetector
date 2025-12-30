@@ -81,7 +81,7 @@ def detect_chirp(
     template: np.ndarray,
     fs: int,
     window,
-    eps: float = 1e-9,
+    threshold: float = 0.15,
 ) -> DetectionResult:
     # 1. Slice the recording according to the given window
     segment, offset = _slice_window(recording, fs, window)
