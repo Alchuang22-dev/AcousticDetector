@@ -18,22 +18,23 @@ import comms
 class TargetApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Target Node (Client)")
+        self.root.title("Target Node (Client) - Enhanced")
         self.root.geometry("650x750")
         
+        print("Warming up audio driver...")
+        dsp_utils.warmup_audio()
+        
         self.comm = comms.TargetComms()
-        self.is_running_task = False # 统一控制循环标志
+        self.is_running_task = False
         self.stop_event = threading.Event()
         
-        # 任务模式: 'loop', 'auto_test', 'calibration'
         self.current_mode = None
-        self.calib_results = [] # 临时存储校准的5次数据
+        self.calib_results = []
+        self.test_results = []
         
-        # 1. 准备信号
         self.chirp_own = dsp_utils.generate_chirp(config.TARGET_F_START, config.TARGET_F_END)
         self.chirp_anchor = dsp_utils.generate_chirp(config.ANCHOR_F_START, config.ANCHOR_F_END)
         
-        # 2. 构建播放缓冲区
         self.playback_signal = dsp_utils.prepare_playback_signal(
             self.chirp_own * config.PLAY_GAIN, 
             config.RECORD_DURATION, 
@@ -44,12 +45,12 @@ class TargetApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         
     def _setup_ui(self):
+        # ... (UI 代码保持不变，省略以节省篇幅，请直接复用原有的 _setup_ui) ...
         frame = ttk.Frame(self.root, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         
         ttk.Label(frame, text="Target Node (Client)", font=("Arial", 14, "bold")).pack(pady=5)
         
-        # --- 连接控制区 ---
         conn_frame = ttk.Labelframe(frame, text="Connection Setup", padding="10")
         conn_frame.pack(fill=tk.X, pady=5)
         
@@ -61,7 +62,6 @@ class TargetApp:
         self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self.connect_anchor)
         self.connect_btn.pack(side=tk.LEFT, padx=5)
 
-        # --- 实验设置区 ---
         exp_frame = ttk.Labelframe(frame, text="Settings", padding="10")
         exp_frame.pack(fill=tk.X, pady=5)
 
@@ -70,26 +70,21 @@ class TargetApp:
         self.real_dist_entry.insert(0, "1.0")
         self.real_dist_entry.pack(side=tk.LEFT, padx=5)
 
-        # --- 控制区 ---
         ctrl_frame = ttk.Frame(frame)
         ctrl_frame.pack(pady=10)
         
-        # 1. 校准按钮 (原 Continuous Loop)
         self.calib_btn = ttk.Button(ctrl_frame, text="Calibration (5x)", command=self.start_calibration, state=tk.DISABLED)
         self.calib_btn.pack(side=tk.LEFT, padx=5)
         
-        # 2. 自动测试按钮
         self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (10x)", command=self.start_auto_test, state=tk.DISABLED)
         self.auto_btn.pack(side=tk.LEFT, padx=5)
 
-        # 3. 停止按钮
         self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_task, state=tk.DISABLED)
         self.stop_btn.pack(side=tk.LEFT, padx=5)
         
         self.result_label = ttk.Label(frame, text="Distance: -- m", font=("Arial", 20, "bold"), foreground="green")
         self.result_label.pack(pady=10)
         
-        # 绘图
         self.fig = Figure(figsize=(5, 3), dpi=100)
         self.ax = self.fig.add_subplot(111)
         self.canvas = FigureCanvasTkAgg(self.fig, master=frame)
@@ -115,9 +110,7 @@ class TargetApp:
             self.log(f"Connection Failed: {e}")
 
     def start_calibration(self):
-        """开始校准流程"""
         try:
-            # 验证输入是否为数字
             float(self.real_dist_entry.get())
         except ValueError:
             messagebox.showerror("Error", "Please enter a valid Real Distance first.")
@@ -128,9 +121,17 @@ class TargetApp:
         self._start_task_thread()
 
     def start_auto_test(self):
-        """开始自动测试流程"""
+        # [新增] 检查校准参数
+        dsp_utils.reload_calibration()
+        if dsp_utils.is_calibration_default():
+            self.log("Warning: No calibration data found.")
+            self.log(">> Automatically regressing to BASIC (Raw) measurement.")
+            # 虽然模式叫 auto_test，但由于参数是默认的(A=0,B=1,C=0)，
+            # calculate_distance 实际上输出的就是 Raw 距离。
+            # 我们不需要改变 current_mode，只需要知道结果是未校准的即可。
+        
         self.current_mode = 'auto_test'
-        self.test_results = [] # 复用或新建列表
+        self.test_results = []
         self._start_task_thread()
 
     def _start_task_thread(self):
@@ -146,7 +147,6 @@ class TargetApp:
         self.stop_event.set()
 
     def _task_worker(self):
-        """统一的工作线程，根据 current_mode 决定行为"""
         counter = 0
         target_count = 0
         
@@ -165,12 +165,12 @@ class TargetApp:
                 
                 if self.current_mode == 'calibration':
                     self.calib_results.append(dist)
-                    self.log(f"Calib Sample {counter}/{target_count}: {dist:.4f}m")
+                    self.log(f"Calib Sample {counter}/{target_count}: {dist:.4f}m (Raw)")
                 elif self.current_mode == 'auto_test':
                     self.test_results.append(dist)
+                    # 如果是默认参数，这里显示的其实是 Raw
                     self.log(f"Test Sample {counter}/{target_count}: {dist:.4f}m")
                 
-                # 检查是否完成任务
                 if counter >= target_count:
                     if self.current_mode == 'calibration':
                         self.process_calibration_data()
@@ -184,51 +184,32 @@ class TargetApp:
         
         self.root.after(0, self._reset_buttons)
 
+    # ... (process_calibration_data 和 save_raw_calibration_pair 保持不变) ...
     def process_calibration_data(self):
-        """处理校准数据：过滤离群值 -> 计算均值 -> 保存"""
-        if not self.calib_results:
-            return
-
+        if not self.calib_results: return
         data = np.array(self.calib_results)
         median = np.median(data)
-        
-        # 过滤离群值
-        # 保留那些与中位数之差小于阈值的数据
         valid_mask = np.abs(data - median) < config.CALIBRATION_DIFF_THRESHOLD
         clean_data = data[valid_mask]
-        
         self.log(f"Raw: {data}")
-        self.log(f"Filtered (Threshold={config.CALIBRATION_DIFF_THRESHOLD}m): {clean_data}")
-        
+        self.log(f"Filtered: {clean_data}")
         if len(clean_data) == 0:
             self.log("Error: All data points were outliers! Try again.")
             return
-
         avg_measured = np.mean(clean_data)
         real_dist = float(self.real_dist_entry.get())
-        
         self.log(f"Final Pair -> Real: {real_dist:.4f}, Measured: {avg_measured:.4f}")
-        
-        # 保存到 calibration_raw.json
         self.save_raw_calibration_pair(real_dist, avg_measured)
 
     def save_raw_calibration_pair(self, real, measured):
-        """将一组数据追加到 JSON 列表"""
         existing_data = []
-        
-        # 如果文件存在，先读取
         if os.path.exists(config.CALIBRATION_RAW_FILE):
             try:
                 with open(config.CALIBRATION_RAW_FILE, 'r') as f:
                     existing_data = json.load(f)
-            except:
-                pass # 文件损坏或为空，重新开始
-        
-        # 追加新数据
+            except: pass
         new_entry = {"real": real, "measured": measured, "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         existing_data.append(new_entry)
-        
-        # 写入
         try:
             with open(config.CALIBRATION_RAW_FILE, 'w') as f:
                 json.dump(existing_data, f, indent=4)
@@ -238,7 +219,6 @@ class TargetApp:
             self.log(f"Save failed: {e}")
 
     def save_auto_test_results(self):
-        # ... (保持之前的代码不变) ...
         if not os.path.exists(config.RESULT_DIR):
             os.makedirs(config.RESULT_DIR)
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -261,6 +241,10 @@ class TargetApp:
                 f.write(f"Real Distance: {real_dist}\n")
                 f.write(f"Mean Absolute Error: {mean_error}\n")
                 f.write(f"Variance of Absolute Error: {var_error}\n")
+                # [新增] 记录是否使用了校准
+                if dsp_utils.is_calibration_default():
+                    f.write("NOTE: Data was NOT calibrated (Basic Regression).\n")
+                    
             self.log(f"Saved stats to {stat_path}")
         except Exception as e:
             self.log(f"Save stats failed: {e}")
@@ -271,17 +255,24 @@ class TargetApp:
         self.stop_btn.config(state=tk.DISABLED)
 
     def _run_measurement_cycle(self):
-        # ... (保持代码不变，与之前一致) ...
         try:
             if not self.comm.wait_for_server_ready(): return None
-            self.comm.send_ready()
+            
+            mode_flag = "CALIB" if self.current_mode == 'calibration' else "TEST"
+            self.comm.send_ready(mode=mode_flag)
+            
             recording = sd.playrec(self.playback_signal, samplerate=config.SAMPLE_RATE, channels=1, dtype='float32', blocking=True)
             audio_data = recording.flatten()
-            t_anchor = dsp_utils.find_signal_start_time(audio_data, self.chirp_anchor)
-            t_own = dsp_utils.find_signal_start_time(audio_data, self.chirp_own)
+            
+            # [修改] 使用新的 NCC 寻峰
+            t_anchor = dsp_utils.find_peak_ncc(audio_data, self.chirp_anchor, min_delay_sec=config.BLIND_ZONE_DURATION)
+            t_own = dsp_utils.find_peak_ncc(audio_data, self.chirp_own, min_delay_sec=config.BLIND_ZONE_DURATION)
+            
             self.root.after(0, lambda: self.update_plot(audio_data))
+            
             delta_target = t_own - t_anchor
             self.comm.send_delta_target(delta_target)
+            
             dist = self.comm.recv_final_distance()
             if dist is not None:
                 self.root.after(0, lambda: self.result_label.config(text=f"Distance: {dist:.3f} m"))
@@ -294,7 +285,7 @@ class TargetApp:
     def update_plot(self, audio):
         self.ax.clear()
         self.ax.plot(audio[::10], color='orange', alpha=0.5)
-        self.ax.set_title("Recorded Audio Waveform")
+        self.ax.set_title("Recorded Audio (NCC)")
         self.canvas.draw()
 
     def on_close(self):

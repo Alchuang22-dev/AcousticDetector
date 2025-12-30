@@ -1,45 +1,20 @@
 # comms.py
 import socket
-import numpy as np # 需要安装 numpy: pip install numpy
+import numpy as np
 import config
+import struct
 
-# ==========================================
-# 新增：频谱处理工具类 (用于单机测试分离视觉信号)
-# ==========================================
 class SpectrumFilter:
     @staticmethod
     def calculate_masked_spectrum(audio_data, fs, f_start, f_end):
-        """
-        计算音频数据的频谱，并只保留 [f_start, f_end] 频段的幅值。
-        其余频段强制置为 0，以便在波形图上只看到对方的信号。
-        """
-        if len(audio_data) == 0:
-            return np.array([]), np.array([])
-
-        # 1. 计算 FFT (实数 FFT)
-        # rfft 返回复数数组，表示频域信息
+        if len(audio_data) == 0: return np.array([]), np.array([])
         fft_data = np.fft.rfft(audio_data)
-        
-        # 2. 计算对应的频率轴
-        # rfftfreq 返回每个点对应的频率值
         freqs = np.fft.rfftfreq(len(audio_data), 1.0 / fs)
-        
-        # 3. 计算幅值 (Magnitude)
         magnitude = np.abs(fft_data)
-        
-        # 4. 创建掩膜 (Mask)
-        # 只保留 f_start 到 f_end 之间的频率，其他设为 False
         mask = (freqs >= f_start) & (freqs <= f_end)
-        
-        # 5. 应用掩膜
-        # 将不在范围内的频率幅值设为 0
         masked_magnitude = np.where(mask, magnitude, 0)
-        
         return freqs, masked_magnitude
 
-# ==========================================
-# 原有的通信类 (保持不变)
-# ==========================================
 class AnchorComms:
     def __init__(self):
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -55,13 +30,28 @@ class AnchorComms:
     def wait_for_client(self):
         try:
             self.conn, self.addr = self.server_socket.accept()
-            self.conn.settimeout(None) # 恢复阻塞模式
+            self.conn.settimeout(None)
+            # 增加 TCP_NODELAY 以减少延迟
+            self.conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return self.addr
         except socket.timeout:
             return None
         except Exception as e:
             print(f"Accept error: {e}")
             return None
+
+    def flush_input_buffer(self):
+        """[新增] 清空 socket 接收缓冲区，防止旧数据干扰"""
+        if not self.conn: return
+        try:
+            self.conn.settimeout(0.005) # 极短超时
+            while True:
+                data = self.conn.recv(4096)
+                if not data: break
+        except (socket.timeout, BlockingIOError, OSError):
+            pass
+        finally:
+            self.conn.settimeout(None)
 
     def send_ready(self):
         if self.conn:
@@ -76,10 +66,13 @@ class AnchorComms:
         if self.conn:
             try:
                 msg = self.conn.recv(1024).decode().strip()
-                return "Client Ready" in msg
+                if "Client Ready" in msg:
+                    parts = msg.split("|")
+                    mode = parts[1] if len(parts) > 1 else "TEST"
+                    return True, mode
             except:
-                return False
-        return False
+                pass
+        return False, None
 
     def recv_delta_target(self):
         if self.conn:
@@ -108,6 +101,7 @@ class TargetComms:
         
     def connect(self, ip):
         self.client_socket.connect((ip, config.PORT))
+        self.client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def wait_for_server_ready(self):
         try:
@@ -116,9 +110,10 @@ class TargetComms:
         except:
             return False
 
-    def send_ready(self):
+    def send_ready(self, mode="TEST"):
         try:
-            self.client_socket.sendall(b'Client Ready\n')
+            msg = f"Client Ready|{mode}\n"
+            self.client_socket.sendall(msg.encode())
             return True
         except:
             return False
