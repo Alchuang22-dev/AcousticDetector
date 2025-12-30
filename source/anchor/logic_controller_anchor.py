@@ -24,9 +24,7 @@ class AnchorLogic:
         self.processor = SignalProcessor()
         
         # === 双层滤波架构 ===
-        # 第一层：滑动中值滤波 (窗口5)，专杀突发干扰
         self.raw_history = deque(maxlen=5)
-        # 第二层：卡尔曼滤波 (R=2.0)，平滑微小抖动
         self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
         
         self.audio = AudioEngine() 
@@ -53,7 +51,6 @@ class AnchorLogic:
     def start_ranging(self):
         if not self.is_connected: return False
         self.running = True
-        # 重置滤波器
         self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
         self.raw_history.clear()
         return True
@@ -81,7 +78,7 @@ class AnchorLogic:
             self.net.client_conn.settimeout(None)
 
     def _loop(self):
-        logger.info("Anchor Loop Started (Robust & FFT Ready)")
+        logger.info("Anchor Loop Started (Debug & Analysis Mode)")
         
         config_synced = False
         consecutive_errors = 0
@@ -98,7 +95,6 @@ class AnchorLogic:
 
                     target_delay = self.cfg.TARGET_DELAY
                     
-                    # 1. 智能发令
                     if not config_synced:
                         self.net.send_to_target({
                             "cmd": "CONFIG", 
@@ -112,8 +108,6 @@ class AnchorLogic:
                     
                     self.net.send_to_target({"cmd": "START_RANGING"})
                     
-                    # 2. 录音
-                    # 保持宽裕的录音时长，优先保证信号捕获
                     rec_duration = target_delay + 1.2
                     
                     raw_recording = self.audio.measure_precision_sequence(
@@ -127,7 +121,7 @@ class AnchorLogic:
                         time.sleep(0.5)
                         continue
                     
-                    # 3. DSP 处理 (5ms 盲区)
+                    # DSP 处理 (5ms 盲区)
                     idx_a_tx, val_a_tx = self.processor.find_peak(
                         raw_recording, self.sig_anchor, min_delay_sec=0.005
                     )
@@ -136,23 +130,20 @@ class AnchorLogic:
                         raw_recording, self.sig_target, min_delay_sec=target_delay + 0.005
                     )
 
-                    # === [关键修复] 可视化推送 (波形 + FFT) ===
+                    # [保留] 可视化推送 (波形 + FFT)
+                    # 提高到 30% 概率，保证前端 FFT 图表活跃
                     if np.random.rand() < 0.3:
-                        # A. 推送时域波形
                         vis_wave = raw_recording[::100].tolist() 
                         self.emit('waveform_update', {'data': vis_wave})
                         
-                        # B. 推送频域 (FFT)
                         q_report = self.processor.analyze_signal_quality(raw_recording, self.cfg.SAMPLE_RATE)
                         if len(q_report) > 0:
-                            # 降采样，防止前端卡顿
                             s_step = max(1, len(q_report['spectrum_mag']) // 100)
                             self.emit('spectrum_update', {
                                 'freqs': q_report['freqs'][::s_step].tolist(),
                                 'mags': q_report['spectrum_mag'][::s_step].tolist()
                             })
 
-                    # 4. 接收数据
                     target_data = None
                     try:
                         self.net.client_conn.settimeout(1.5) 
@@ -160,26 +151,24 @@ class AnchorLogic:
                         self.net.client_conn.settimeout(None)
                     except Exception: pass
 
-                    # 5. 计算与滤波
                     if idx_a_tx is not None and idx_a_rx is not None and \
                        target_data and 'delta_t' in target_data:
                         
-                        delta_samples_a = idx_a_rx - idx_a_tx
-                        delta_time_a = self.processor.sample_to_time(delta_samples_a)
+                        delta_time_a = self.processor.sample_to_time(idx_a_rx - idx_a_tx)
                         delta_time_b = float(target_data['delta_t'])
                         
                         raw_dist = (self.cfg.SOUND_SPEED / 2.0) * (delta_time_a - delta_time_b)
                         raw_dist -= self.cfg.DISTANCE_OFFSET_CM
                         
                         if 0 <= raw_dist <= 3000:
-                            # 滑动中值滤波
+                            # 1. 滑动中值滤波
                             self.raw_history.append(raw_dist)
                             if len(self.raw_history) >= 3:
                                 median_dist = np.median(self.raw_history)
                             else:
                                 median_dist = raw_dist
                             
-                            # 卡尔曼滤波
+                            # 2. 卡尔曼滤波
                             filtered_dist = self.kalman.filter(median_dist)
                             consecutive_errors = 0
                             
@@ -188,6 +177,10 @@ class AnchorLogic:
                             res = {
                                 'valid': True,
                                 'distance': round(filtered_dist, 2),
+                                # [新增] 发送调试数据给前端分析
+                                'raw_dist': round(raw_dist, 2),
+                                'med_dist': round(median_dist, 2),
+                                # [保留] 前端 History 所需字段
                                 'delta_a': round(delta_time_a * 1000, 2),   
                                 'delta_b': round(delta_time_b * 1000, 2),   
                                 'ts_info': f"Sim:{val_a_tx:.2f}/{val_a_rx:.2f}",
@@ -207,7 +200,6 @@ class AnchorLogic:
                             logger.warning(f"Ranging Failed: {msg}")
                         self.emit('result_update', {'valid': False, 'msg': msg})
 
-                    # 自动重置逻辑
                     if consecutive_errors > 5:
                         self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
                         self.raw_history.clear()

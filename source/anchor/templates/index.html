@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Anchor Node - Acoustic Ranging</title>
+    <title>Anchor Node - Debug & Analysis</title>
     <script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
@@ -24,8 +24,12 @@
         .btn-start { background-color: #2e7d32; color: white; }
         .btn-stop { background-color: #c62828; color: white; }
         .btn-update { background-color: #0288d1; color: white; padding: 8px 15px; font-size: 14px; width: 100%; margin-top: 10px; }
-        .btn:disabled { background-color: #555; cursor: not-allowed; }
+        .btn:disabled { background-color: #555; cursor: not-allowed; opacity: 0.7; }
         
+        /* Debug Input Style */
+        .debug-input { background: #333; border: 2px solid #555; color: #69f0ae; padding: 10px; border-radius: 5px; width: 100%; box-sizing: border-box; font-size: 16px; margin-bottom: 10px; }
+        .debug-input:focus { border-color: #69f0ae; outline: none; }
+
         .log-box { height: 200px; overflow-y: auto; background: #000; padding: 10px; font-family: monospace; font-size: 12px; border: 1px solid #333; }
         .log-item { margin-bottom: 4px; border-bottom: 1px solid #222; color: #aaa; }
         .log-warn { color: #ffca28; }
@@ -37,7 +41,16 @@
         
         .chart-container { position: relative; height: 180px; width: 100%; margin-bottom: 10px; }
         
-        /* Form Styles */
+        /* Modal for Analysis */
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.8); }
+        .modal-content { background-color: #1e1e1e; margin: 5% auto; padding: 20px; border: 1px solid #444; width: 80%; max-width: 900px; border-radius: 8px; }
+        .close { color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer; }
+        .close:hover { color: white; }
+        .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; text-align: center; }
+        .stat-box { background: #2a2a2a; padding: 15px; border-radius: 5px; }
+        .stat-val { font-size: 24px; font-weight: bold; color: #4fc3f7; }
+        .stat-label { font-size: 12px; color: #888; }
+
         .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
         .form-group label { display: block; font-size: 12px; color: #888; margin-bottom: 2px; }
         .form-group input { width: 100%; background: #333; border: 1px solid #555; color: white; padding: 6px; box-sizing: border-box; }
@@ -49,67 +62,48 @@
     <div class="card full-width">
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <div>
-                <h1 style="margin:0">Anchor Dashboard</h1>
+                <h1 style="margin:0">Anchor Dashboard <span style="font-size:0.5em; color:#ff9800">[DEBUG]</span></h1>
                 <small>IP: <span id="localIp">Loading...</span> | Port: <span id="netPort">--</span></small>
             </div>
             <div>
                 <span id="targetStatusBadge" class="status-badge disconnected">Target: <span id="targetStatusText">WAITING</span></span>
-                <span id="audioStatusBadge" class="status-badge disconnected" style="margin-left: 10px;">Audio: <span id="audioStatusText">--</span></span>
             </div>
         </div>
     </div>
 
     <div class="card">
-        <h2>Control & Config</h2>
+        <h2>Control & Analysis</h2>
         <div class="big-number">
             <span id="currentDist">--.--</span> <span class="unit">cm</span>
         </div>
+        
+        <div style="margin-bottom: 15px;">
+            <label style="color:#888; font-size:12px;">Real Physical Distance (cm) [Optional]</label>
+            <input type="number" id="realDist" class="debug-input" placeholder="Enter true distance for static test analysis...">
+        </div>
+
         <div style="text-align: center; margin-bottom: 20px;">
-            <button id="btnStart" class="btn btn-start" onclick="startRanging()" disabled>START</button>
-            <button id="btnStop" class="btn btn-stop" onclick="stopRanging()" disabled>STOP</button>
+            <button id="btnStart" class="btn btn-start" onclick="startRanging()" disabled>START TEST</button>
+            <button id="btnStop" class="btn btn-stop" onclick="stopRanging()" disabled>STOP & ANALYZE</button>
         </div>
         
         <hr style="border: 0; border-top: 1px solid #333; margin: 15px 0;">
         
-        <h3>Advanced Configuration</h3>
+        <h3>Config</h3>
         <div class="form-grid">
-            <div class="form-group">
-                <label>Rec Duration (s)</label>
-                <input type="number" step="0.1" id="recDuration" value="1.0">
-            </div>
-            <div class="form-group">
-                <label>Min Peak Height (0.01-1.0)</label>
-                <input type="number" step="0.01" id="peakThreshold" value="0.1">
-            </div>
-            <div class="form-group">
-                <label>Freq Start (Hz)</label>
-                <input type="number" id="fStart" value="2000">
-            </div>
-            <div class="form-group">
-                <label>Freq End (Hz)</label>
-                <input type="number" id="fEnd" value="6000">
-            </div>
+            <div class="form-group"><label>Rec Duration (s)</label><input type="number" step="0.1" id="recDuration" value="1.2"></div>
+            <div class="form-group"><label>Min Peak Height</label><input type="number" step="0.01" id="peakThreshold" value="0.15"></div>
         </div>
         <button class="btn btn-update" onclick="updateConfig()">Apply Settings</button>
-        <small style="color: #666; display: block; margin-top: 5px; text-align: center;">Lower "Peak Height" if remote signal is weak.</small>
     </div>
 
     <div class="card">
         <h2>Signal Monitor</h2>
-        
-        <div class="chart-container">
-            <canvas id="waveformChart"></canvas>
-        </div>
-        <div style="text-align: right; margin-bottom: 10px;">
-            <small style="color:#4fc3f7">Time Domain (Raw Audio)</small>
-        </div>
+        <div class="chart-container"><canvas id="waveformChart"></canvas></div>
+        <div style="text-align: right; margin-bottom: 10px;"><small style="color:#4fc3f7">Time Domain</small></div>
 
-        <div class="chart-container">
-            <canvas id="spectrumChart"></canvas>
-        </div>
-        <div style="text-align: right;">
-            <small style="color:#ff9800">Frequency Domain (FFT)</small>
-        </div>
+        <div class="chart-container"><canvas id="spectrumChart"></canvas></div>
+        <div style="text-align: right;"><small style="color:#ff9800">Frequency Domain (FFT)</small></div>
     </div>
 
     <div class="card full-width">
@@ -126,11 +120,33 @@
     </div>
 </div>
 
+<div id="analysisModal" class="modal">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal()">&times;</span>
+        <h2 id="reportTitle">Test Analysis Report</h2>
+        
+        <div id="statsSection" class="stat-grid" style="display:none">
+            <div class="stat-box"><div class="stat-val" id="statMean">--</div><div class="stat-label">Mean Dist (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statStd">--</div><div class="stat-label">Std Dev (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statErr">--</div><div class="stat-label">Avg Error (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statRmse">--</div><div class="stat-label">RMSE (cm)</div></div>
+        </div>
+
+        <div style="height: 300px; width: 100%;">
+            <canvas id="analysisChart"></canvas>
+        </div>
+
+        <div style="margin-top: 20px; text-align: right;">
+            <button class="btn btn-update" style="width: auto;" onclick="exportCSV()">Download Raw Data (.CSV)</button>
+        </div>
+    </div>
+</div>
+
 <script>
     const socket = io();
-    let chartWave = null;
-    let chartSpec = null;
+    let chartWave, chartSpec, chartAnalysis;
     let isRanging = false;
+    let sessionData = []; // Store {time, raw, med, filt}
 
     window.onload = function() { 
         initCharts(); 
@@ -141,19 +157,15 @@
         fetch('/api/ip').then(r=>r.json()).then(d=>{ document.getElementById('localIp').innerText = d.ip; });
         fetch('/api/health').then(r=>r.json()).then(d=>{ 
             document.getElementById('netPort').innerText = d.net_port;
-            updateBadge('audioStatusBadge', 'audioStatusText', d.audio_ok, 'OK', 'ERROR');
         });
     }
 
-    function updateBadge(badgeId, textId, isOk, okText, errText) {
-        const badge = document.getElementById(badgeId);
-        const text = document.getElementById(textId);
-        if(isOk) { badge.className = 'status-badge connected'; text.innerText = okText; }
-        else { badge.className = 'status-badge disconnected'; text.innerText = errText; }
-    }
-
+    // --- Socket Events ---
     socket.on('status_update', (data) => {
-        updateBadge('targetStatusBadge', 'targetStatusText', data.connected, 'CONNECTED', 'WAITING');
+        const badge = document.getElementById('targetStatusBadge');
+        const text = document.getElementById('targetStatusText');
+        if(data.connected) { badge.className = 'status-badge connected'; text.innerText = 'CONNECTED'; }
+        else { badge.className = 'status-badge disconnected'; text.innerText = 'WAITING'; }
         document.getElementById('btnStart').disabled = !data.connected || isRanging;
         addLog(data.connected ? `Target connected: ${data.ip}` : 'Target disconnected');
     });
@@ -161,21 +173,22 @@
     socket.on('result_update', (data) => {
         if(data.valid) {
             document.getElementById('currentDist').innerText = data.distance;
+            
+            // [Preserved] Update History Table
             const row = document.getElementById('historyTableBody').insertRow(0);
+            row.innerHTML = `<td>${data.timestamp}</td><td style="color:#69f0ae;font-weight:bold">${data.distance}</td><td>${data.delta_a}</td><td>${data.delta_b}</td>`;
+            if(document.getElementById('historyTableBody').rows.length > 10) document.getElementById('historyTableBody').deleteRow(10);
             
-            // 格式化显示
-            const tsInfo = data.ts_info || '--';
-            
-            row.innerHTML = `
-                <td>${data.timestamp}</td>
-                <td style="color:#69f0ae;font-weight:bold">${data.distance}</td>
-                <td>${data.delta_a}</td>
-                <td>${data.delta_b}</td>
-                <td style="font-size:10px; color:#888">${tsInfo}</td>
-            `;
-            
-            if(document.getElementById('historyTableBody').rows.length > 10) 
-                document.getElementById('historyTableBody').deleteRow(10);
+            // [New] Record data for analysis
+            if(isRanging) {
+                sessionData.push({
+                    timestamp: data.timestamp,
+                    t_ms: Date.now(),
+                    raw: data.raw_dist || data.distance, 
+                    med: data.med_dist || data.distance,
+                    filt: data.distance
+                });
+            }
         } else {
             addLog(`Ranging failed: ${data.msg}`, 'warn');
         }
@@ -183,16 +196,14 @@
 
     socket.on('waveform_update', (msg) => {
         if(chartWave) {
-            // Update time domain chart
             chartWave.data.datasets[0].data = msg.data.slice(0, 800);
-            chartWave.update('none'); // 'none' mode for performance
+            chartWave.update('none');
         }
     });
 
-    // [New] Handle Spectrum Update
+    // [Preserved] Spectrum Update Logic
     socket.on('spectrum_update', (msg) => {
         if(chartSpec) {
-            // Update labels (freqs) only if length changes significantly (optimization)
             if (chartSpec.data.labels.length !== msg.freqs.length) {
                 chartSpec.data.labels = msg.freqs.map(f => Math.round(f));
             }
@@ -202,22 +213,124 @@
     });
 
     socket.on('server_log', (d) => addLog(d.msg));
-    socket.on('error', (d) => addLog(`ERROR: ${d.msg}`, 'err'));
 
-    function startRanging() { socket.emit('command', {cmd: 'start'}); isRanging = true; toggleBtn(true); }
-    function stopRanging() { socket.emit('command', {cmd: 'stop'}); isRanging = false; toggleBtn(false); }
-    
+    // --- Control Logic ---
+    function startRanging() { 
+        sessionData = []; // Clear old data
+        socket.emit('command', {cmd: 'start'}); 
+        isRanging = true; 
+        toggleBtn(true); 
+    }
+
+    function stopRanging() { 
+        socket.emit('command', {cmd: 'stop'}); 
+        isRanging = false; 
+        toggleBtn(false); 
+        
+        // Trigger Analysis automatically
+        setTimeout(analyzeSession, 500); 
+    }
+
+    function analyzeSession() {
+        if(sessionData.length === 0) { alert("No data collected!"); return; }
+
+        const realDistInput = document.getElementById('realDist').value;
+        const modal = document.getElementById('analysisModal');
+        const statsBox = document.getElementById('statsSection');
+        const ctx = document.getElementById('analysisChart').getContext('2d');
+        
+        if(chartAnalysis) chartAnalysis.destroy();
+
+        const labels = sessionData.map((d, i) => i);
+        const dataRaw = sessionData.map(d => d.raw);
+        const dataMed = sessionData.map(d => d.med);
+        const dataFilt = sessionData.map(d => d.filt);
+
+        let datasets = [
+            { label: 'Raw', data: dataRaw, borderColor: '#555', borderWidth: 1, pointRadius: 0 },
+            { label: 'Median', data: dataMed, borderColor: '#ff9800', borderWidth: 2, pointRadius: 0 },
+            { label: 'Kalman', data: dataFilt, borderColor: '#69f0ae', borderWidth: 3, pointRadius: 0 }
+        ];
+
+        // === Logic: Static vs Dynamic ===
+        if(realDistInput) {
+            // STATIC TEST
+            const realVal = parseFloat(realDistInput);
+            document.getElementById('reportTitle').innerText = `Static Test Analysis (Truth: ${realVal}cm)`;
+            statsBox.style.display = 'grid';
+
+            // Calc Stats
+            const values = dataFilt;
+            const n = values.length;
+            const mean = values.reduce((a,b)=>a+b,0) / n;
+            const std = Math.sqrt(values.map(x => Math.pow(x-mean, 2)).reduce((a,b)=>a+b) / n);
+            const errors = values.map(x => x - realVal);
+            const avgErr = errors.reduce((a,b)=>a+b,0) / n;
+            const rmse = Math.sqrt(errors.map(x => x*x).reduce((a,b)=>a+b) / n);
+
+            document.getElementById('statMean').innerText = mean.toFixed(2);
+            document.getElementById('statStd').innerText = std.toFixed(2);
+            document.getElementById('statErr').innerText = avgErr.toFixed(2);
+            document.getElementById('statRmse').innerText = rmse.toFixed(2);
+
+            datasets.push({
+                label: 'Ground Truth', data: Array(n).fill(realVal),
+                borderColor: '#ff5252', borderDash: [5, 5], borderWidth: 2, pointRadius: 0
+            });
+
+            chartAnalysis = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Distance vs Time (Samples)' } },
+                    scales: { y: { title: {display:true, text:'Distance (cm)'} } }
+                }
+            });
+
+        } else {
+            // DYNAMIC TEST
+            document.getElementById('reportTitle').innerText = "Dynamic Trajectory Analysis";
+            statsBox.style.display = 'none';
+
+            chartAnalysis = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Movement Trajectory' } }
+                }
+            });
+        }
+
+        modal.style.display = "block";
+    }
+
+    function exportCSV() {
+        if(sessionData.length === 0) return;
+        let csvContent = "data:text/csv;charset=utf-8,Time,Raw(cm),Median(cm),Filtered(cm)\n";
+        sessionData.forEach(row => {
+            csvContent += `${row.timestamp},${row.raw},${row.med},${row.filt}\n`;
+        });
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", `ranging_data_${Date.now()}.csv`);
+        document.body.appendChild(link);
+        link.click();
+    }
+
+    function closeModal() { document.getElementById('analysisModal').style.display = "none"; }
     function toggleBtn(running) {
         document.getElementById('btnStart').disabled = running;
         document.getElementById('btnStop').disabled = !running;
+        document.getElementById('realDist').disabled = running;
     }
-
+    
     function updateConfig() {
         const cfg = {
             rec_duration: document.getElementById('recDuration').value,
-            peak_threshold: document.getElementById('peakThreshold').value,
-            f_start: document.getElementById('fStart').value,
-            f_end: document.getElementById('fEnd').value
+            peak_threshold: document.getElementById('peakThreshold').value
         };
         socket.emit('config_update', cfg);
     }
@@ -233,66 +346,23 @@
     }
 
     function initCharts() {
-        // 1. Time Domain Chart
         const ctxWave = document.getElementById('waveformChart').getContext('2d');
         chartWave = new Chart(ctxWave, {
             type: 'line',
-            data: { 
-                labels: Array(500).fill(''), 
-                datasets: [{ 
-                    label: 'Amplitude', 
-                    data: [], 
-                    borderColor: '#4fc3f7', 
-                    borderWidth: 1, 
-                    pointRadius: 0, 
-                    tension: 0.1 
-                }] 
-            },
-            options: { 
-                responsive: true, 
-                maintainAspectRatio: false, 
-                animation: false, 
-                scales: { 
-                    y: { min: -1, max: 1, grid: { color: '#333' } }, 
-                    x: { display: false } 
-                }, 
-                plugins: { legend: { display: false } } 
-            }
+            data: { labels: Array(500).fill(''), datasets: [{ label: 'Amp', data: [], borderColor: '#4fc3f7', borderWidth: 1, pointRadius:0, tension: 0.1 }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { min:-1, max:1, grid:{color:'#333'} }, x: { display:false } }, plugins: { legend: { display: false } } }
         });
 
-        // 2. Frequency Domain Chart (Spectrum)
+        // [Preserved] Spectrum Chart
         const ctxSpec = document.getElementById('spectrumChart').getContext('2d');
         chartSpec = new Chart(ctxSpec, {
-            type: 'bar', // Bar chart looks better for FFT
-            data: { 
-                labels: [], // Frequencies
-                datasets: [{ 
-                    label: 'Magnitude', 
-                    data: [], 
-                    backgroundColor: '#ff9800', 
-                    borderWidth: 0,
-                    barPercentage: 1.0,
-                    categoryPercentage: 1.0
-                }] 
-            },
+            type: 'bar',
+            data: { labels: [], datasets: [{ label: 'Mag', data: [], backgroundColor: '#ff9800' }] },
             options: { 
-                responsive: true, 
-                maintainAspectRatio: false, 
-                animation: false, 
+                responsive: true, maintainAspectRatio: false, animation: false, 
                 scales: { 
-                    y: { 
-                        beginAtZero: true, 
-                        grid: { color: '#333' },
-                        display: false // Hide Y axis labels for cleaner look
-                    }, 
-                    x: { 
-                        display: true,
-                        ticks: {
-                            color: '#888',
-                            maxTicksLimit: 10 // Don't crowd X axis
-                        },
-                        grid: { display: false }
-                    } 
+                    x: { display:true, ticks:{color:'#888', maxTicksLimit:10}, grid:{display:false} }, 
+                    y: { display:false, beginAtZero:true } 
                 }, 
                 plugins: { legend: { display: false } } 
             }
