@@ -66,15 +66,15 @@ class DistanceSolver:
             calib=self.calib_cfg,
         )
         
-        valid_dist = raw_distance
-        if raw_distance < -0.5: 
+        valid_dist = distance
+        if distance < -0.5: 
             valid_dist = 0.0
-        elif raw_distance > 30.0:
+        elif distance > 30.0:
             valid_dist = 30.0
             
         filtered_distance = self.kalman.filter(valid_dist)
         
-        print(f"[Solver] Raw={raw_distance:.3f}m -> Filtered={filtered_distance:.3f}m")
+        print(f"[Solver] Raw={distance:.3f}m -> Filtered={filtered_distance:.3f}m")
 
         if self.logger:
             self.logger.append(
