@@ -23,14 +23,16 @@ class AnchorLogic:
         self.net = AnchorServer(self.cfg.DEFAULT_PORT)
         self.processor = SignalProcessor()
         
-        # === 双层滤波架构 ===
+        # === 双层滤波架构 (保持不变) ===
         self.raw_history = deque(maxlen=5)
         self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
         
         self.audio = AudioEngine() 
         self.audio.start()
         
+        # 测距有效阈值 (低于此值直接认为 Signal Loss)
         self.peak_threshold = 0.15 
+        
         self.state = "INIT_RANGING" 
         
         self._regenerate_signal()
@@ -77,8 +79,26 @@ class AnchorLogic:
         finally:
             self.net.client_conn.settimeout(None)
 
+    # [新增] 保守的链路状态分析
+    def _analyze_link_status(self, distance, signal_quality):
+        """
+        仅在信号质量极低但依然有效时，才提示可能存在障碍。
+        threshold = 0.25 (非常保守，避免误报)
+        """
+        # 基础阈值：低于 0.25 视为弱信号/遮挡
+        # 正常 LOS 信号通常 > 0.4
+        check_threshold = 0.25
+        
+        # 远距离补偿：超过 5米 后，允许信号自然衰减，降低报警门槛
+        if distance > 500: 
+            check_threshold = 0.20
+
+        if signal_quality < check_threshold:
+            return "WEAK/OBSTACLE", False # 状态描述, 是否健康
+        return "HEALTHY", True
+
     def _loop(self):
-        logger.info("Anchor Loop Started (Debug & Analysis Mode)")
+        logger.info("Anchor Loop Started (Conservative Detection Mode)")
         
         config_synced = False
         consecutive_errors = 0
@@ -121,7 +141,7 @@ class AnchorLogic:
                         time.sleep(0.5)
                         continue
                     
-                    # DSP 处理 (5ms 盲区)
+                    # 3. DSP 处理
                     idx_a_tx, val_a_tx = self.processor.find_peak(
                         raw_recording, self.sig_anchor, min_delay_sec=0.005
                     )
@@ -130,8 +150,7 @@ class AnchorLogic:
                         raw_recording, self.sig_target, min_delay_sec=target_delay + 0.005
                     )
 
-                    # [保留] 可视化推送 (波形 + FFT)
-                    # 提高到 30% 概率，保证前端 FFT 图表活跃
+                    # 可视化 (30% 采样率)
                     if np.random.rand() < 0.3:
                         vis_wave = raw_recording[::100].tolist() 
                         self.emit('waveform_update', {'data': vis_wave})
@@ -151,6 +170,7 @@ class AnchorLogic:
                         self.net.client_conn.settimeout(None)
                     except Exception: pass
 
+                    # 5. 计算逻辑 (完全保持原状)
                     if idx_a_tx is not None and idx_a_rx is not None and \
                        target_data and 'delta_t' in target_data:
                         
@@ -161,29 +181,35 @@ class AnchorLogic:
                         raw_dist -= self.cfg.DISTANCE_OFFSET_CM
                         
                         if 0 <= raw_dist <= 3000:
-                            # 1. 滑动中值滤波
+                            # 滤波
                             self.raw_history.append(raw_dist)
                             if len(self.raw_history) >= 3:
                                 median_dist = np.median(self.raw_history)
                             else:
                                 median_dist = raw_dist
                             
-                            # 2. 卡尔曼滤波
                             filtered_dist = self.kalman.filter(median_dist)
                             consecutive_errors = 0
                             
+                            # === [新增] 仅生成状态标签，不干扰数据 ===
+                            status_str, is_healthy = self._analyze_link_status(filtered_dist, val_a_rx)
+                            
+                            if not is_healthy:
+                                # 仅打印一次警告，防止刷屏
+                                logger.info(f"Link Warning: {status_str} (Qual={val_a_rx:.2f})")
+
                             logger.info(f"TWR: Raw={raw_dist:.1f} -> Med={median_dist:.1f} -> Filt={filtered_dist:.1f}")
                             
                             res = {
                                 'valid': True,
                                 'distance': round(filtered_dist, 2),
-                                # [新增] 发送调试数据给前端分析
                                 'raw_dist': round(raw_dist, 2),
                                 'med_dist': round(median_dist, 2),
-                                # [保留] 前端 History 所需字段
                                 'delta_a': round(delta_time_a * 1000, 2),   
                                 'delta_b': round(delta_time_b * 1000, 2),   
                                 'ts_info': f"Sim:{val_a_tx:.2f}/{val_a_rx:.2f}",
+                                # 将状态传给前端，由前端决定是否变红
+                                'status': status_str,
                                 'timestamp': datetime.now().strftime("%H:%M:%S") 
                             }
                             self.emit('result_update', res)
