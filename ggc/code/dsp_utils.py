@@ -7,26 +7,21 @@ import time
 import config
 
 # ==========================================
-# 1. 滤波器设计 (新增)
+# 1. 滤波器设计
 # ==========================================
 def butter_bandpass(lowcut, highcut, fs, order=4):
     nyq = 0.5 * fs
     low = lowcut / nyq
     high = highcut / nyq
-    # 确保频率在有效范围内
     low = max(0.001, low)
     high = min(0.999, high)
     b, a = signal.butter(order, [low, high], btype='band')
     return b, a
 
 def apply_bandpass_filter(data, lowcut, highcut, fs=config.SAMPLE_RATE):
-    """
-    对信号进行带通滤波，大幅提升远距离下的信噪比。
-    """
     if len(data) == 0: return data
     try:
         b, a = butter_bandpass(lowcut, highcut, fs, order=4)
-        # axis=0 确保对列向量(如果有)正确操作
         y = signal.filtfilt(b, a, data, axis=0) 
         return y
     except Exception as e:
@@ -47,28 +42,24 @@ def generate_chirp(f_start, f_end, duration=config.CHIRP_DURATION, sr=config.SAM
     return sig
 
 # ==========================================
-# 3. 核心算法: 智能 NCC 寻峰 (已更新)
+# 3. 核心算法: 智能 NCC 寻峰 (针对远距离和障碍物优化)
 # ==========================================
 def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION, sr=config.SAMPLE_RATE, f_range=None):
     """
-    [增强版] 
-    1. 带通滤波 (如果指定了 f_range)
+    [重构版] 
+    1. 带通滤波
     2. NCC 计算
-    3. 基于 Prominence 的寻峰 (抗反射)
-    
-    参数 f_range: tuple (low_freq, high_freq) 或 None
+    3. 动态噪声基底计算 (CFAR风格)
+    4. 首径检测 (First Peak Detection) - 解决障碍物反射问题
     """
     if len(recording) == 0: return 0.0
     
-    # --- 步骤 A: 预处理 (带通滤波) ---
+    # --- A. 预处理 ---
     processed_rec = recording.copy()
-    
-    # 将输入转为一维数组，防止 shape=(N,1) 导致后续计算维度不对
     if processed_rec.ndim > 1:
         processed_rec = processed_rec.flatten()
     
     if f_range:
-        # 稍微放宽一点频带，避免边缘衰减
         f_low = max(100, f_range[0] - 500)
         f_high = min(sr/2 - 100, f_range[1] + 500)
         processed_rec = apply_bandpass_filter(processed_rec, f_low, f_high, sr)
@@ -77,8 +68,7 @@ def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION,
     M = len(processed_rec)
     if M < N: return 0.0
 
-    # --- 步骤 B: NCC 计算 ---
-    # mode='valid' 意味着只计算完全重叠的部分
+    # --- B. NCC 计算 ---
     corr = signal.correlate(processed_rec, template, mode='valid')
     
     # 能量归一化
@@ -91,49 +81,48 @@ def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION,
     ncc = corr / (local_energy * template_energy + 1e-10)
     abs_ncc = np.abs(ncc)
     
-    # 盲区处理
+    # 盲区清零
     min_samples = int(min_delay_sec * sr)
     if min_samples < len(abs_ncc):
         abs_ncc[:min_samples] = 0
 
-    # --- 步骤 C: 智能寻峰 (抗反射) ---
-    # 寻找所有显著的峰值
-    # height: 最小相关性 0.15 (太低说明根本没对上)
-    # distance: 两个峰之间至少间隔 5ms
-    # prominence: 峰的突起程度，能有效过滤噪声
-    peaks, properties = signal.find_peaks(abs_ncc, height=0.15, distance=int(sr*0.005), prominence=0.1)
+    # --- C. 动态阈值与首径检测 (关键修改) ---
+    
+    # 1. 计算噪声基底 (Noise Floor)
+    # 取绝对值的均值和标准差
+    noise_mean = np.mean(abs_ncc)
+    noise_std = np.std(abs_ncc)
+    
+    # 2. 设定动态阈值
+    # 规则：必须高于 (均值 + 4倍标准差)，且绝对值至少为 0.08 (防止纯噪声环境误判)
+    # 之前的 0.15 对于 7m 来说太高了，0.08 配合 4*std 更安全
+    dynamic_threshold = noise_mean + 4.0 * noise_std
+    final_threshold = max(dynamic_threshold, 0.08)
+    
+    # 3. 寻找峰值
+    # prominence: 突起度，确保它是一个独立的峰，而不是大峰旁边的抖动
+    peaks, properties = signal.find_peaks(abs_ncc, height=final_threshold, distance=int(sr*0.001), prominence=0.05)
     
     peak_idx = 0.0
     
     if len(peaks) == 0:
-        # 降级策略：如果没有显著峰，找全局最大值
+        # 降级：如果找不到显著峰，尝试找全局最大值，但要求至少有一点相关性
         global_max_idx = np.argmax(abs_ncc)
-        # 如果连全局最大值都非常小，说明可能没收到信号
-        if abs_ncc[global_max_idx] < 0.1: 
-            return 0.0 
-        peak_idx = float(global_max_idx)
-    else:
-        # [核心逻辑] 寻找“最早的有效峰”
-        # 很多时候，反射波幅度比直达波还大。
-        # 策略：找到最高峰，然后看它前面有没有幅度达到它 60% 的峰。
-        # 如果有，前面的通常是直达波。
-        
-        max_height = np.max(properties['peak_heights'])
-        valid_threshold = max_height * 0.6 # 阈值系数
-        
-        # 筛选出所有高度合格的峰
-        candidates = []
-        for i in range(len(peaks)):
-            if properties['peak_heights'][i] >= valid_threshold:
-                candidates.append(peaks[i])
-        
-        # 取最早的一个 (index 最小的)
-        if len(candidates) > 0:
-            peak_idx = float(candidates[0])
+        if abs_ncc[global_max_idx] > 0.06: 
+            peak_idx = float(global_max_idx)
         else:
-            peak_idx = float(peaks[0])
+            return 0.0 # 信号丢失
+    else:
+        # [核心逻辑] 首径检测 (First Arrival Path)
+        # 在所有超过阈值的峰中，选择时间最早的那个。
+        # 物理意义：直达波路径最短，一定最先到达。反射波路径长，后到达。
+        # 即使直达波被障碍物衰减得很弱，只要它超过了 final_threshold，我们就选它。
+        
+        # 按照索引(时间)排序，取第一个
+        sorted_peaks = np.sort(peaks)
+        peak_idx = float(sorted_peaks[0])
 
-    # --- 步骤 D: 抛物线插值 (Sub-sample accuracy) ---
+    # --- D. 抛物线插值 (Sub-sample accuracy) ---
     i = int(peak_idx)
     if 0 < i < len(abs_ncc) - 1:
         y0 = abs_ncc[i - 1]
@@ -142,7 +131,6 @@ def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION,
         denom = 2 * (y0 - 2*y1 + y2)
         if denom != 0:
             delta = (y0 - y2) / denom
-            # 限制 delta 在 [-1, 1] 之间，防止异常
             if -1.0 <= delta <= 1.0:
                 peak_idx = peak_idx + delta
 
@@ -199,7 +187,6 @@ def calculate_distance(delta_anchor, delta_target, use_calibration=True):
         return dist
 
     # 线性回归校准 y = kx + b
-    # x: measured (dist), y: real
     reals = np.array([p['real'] for p in _calibration_data])
     meas = np.array([p['measured'] for p in _calibration_data])
     

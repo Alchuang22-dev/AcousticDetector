@@ -22,7 +22,6 @@ class TargetApp:
         self.root.title("Target Node (Client) - Mono Engine")
         self.root.geometry("650x750")
         
-        # 1. 初始化新音频引擎
         self.audio = audio_io.AudioEngine()
         self.audio.start()
         
@@ -40,13 +39,9 @@ class TargetApp:
         self._setup_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         
-        # 启动波形刷新
         self._update_waveform_loop()
 
-    # ... (_setup_ui, log, connect_anchor, start_calibration, start_auto_test 等保持不变) ...
-    # 请直接复用之前的代码，不要修改逻辑，只替换 measure 相关的部分
     def _setup_ui(self):
-        # 复用之前的 UI 代码
         frame = ttk.Frame(self.root, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         ttk.Label(frame, text="Target Node (Client)", font=("Arial", 14, "bold")).pack(pady=5)
@@ -68,7 +63,8 @@ class TargetApp:
         ctrl_frame.pack(pady=10)
         self.calib_btn = ttk.Button(ctrl_frame, text="Calibration (5x)", command=self.start_calibration, state=tk.DISABLED)
         self.calib_btn.pack(side=tk.LEFT, padx=5)
-        self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (10x)", command=self.start_auto_test, state=tk.DISABLED)
+        # [UI Update] 显示 20x
+        self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (20x)", command=self.start_auto_test, state=tk.DISABLED)
         self.auto_btn.pack(side=tk.LEFT, padx=5)
         self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_task, state=tk.DISABLED)
         self.stop_btn.pack(side=tk.LEFT, padx=5)
@@ -135,8 +131,10 @@ class TargetApp:
             target_count = config.CALIBRATION_SAMPLES
             self.log(f"--- Starting Calibration ({target_count} samples) ---")
         elif self.current_mode == 'auto_test':
-            target_count = 10
+            # [修改] 增加到 20 次
+            target_count = 20
             self.log(f"--- Starting Auto Test ({target_count} samples) ---")
+            
         while self.is_running_task and not self.stop_event.is_set():
             dist = self._run_measurement_cycle()
             if dist is not None:
@@ -147,6 +145,7 @@ class TargetApp:
                 elif self.current_mode == 'auto_test':
                     self.test_results.append(dist)
                     self.log(f"Test Sample {counter}/{target_count}: {dist:.4f}m")
+                
                 if counter >= target_count:
                     if self.current_mode == 'calibration':
                         self.process_calibration_data()
@@ -229,8 +228,6 @@ class TargetApp:
             mode_flag = "CALIB" if self.current_mode == 'calibration' else "TEST"
             self.comm.send_ready(mode=mode_flag)
             
-            # [修改] 使用 AudioEngine
-            # 注意：Target 需要等待 TARGET_WAIT_TIME 后再播放，这里通过 delay_seconds 实现
             raw_recording = self.audio.measure_precision_sequence(
                 signal_to_play=self.chirp_own * config.PLAY_GAIN, 
                 delay_seconds=config.TARGET_WAIT_TIME, 
@@ -239,7 +236,6 @@ class TargetApp:
             
             if len(raw_recording) == 0: return None
 
-            # [修改] 带通滤波寻峰
             t_anchor = dsp_utils.find_peak_ncc(
                 raw_recording, self.chirp_anchor, 
                 min_delay_sec=config.BLIND_ZONE_DURATION,
@@ -265,7 +261,6 @@ class TargetApp:
 
     def _update_waveform_loop(self):
         if not self.is_running_task and not self.current_mode: 
-            # 只有在空闲时才更新监控波形，避免抢占UI资源
             try:
                 data = None
                 while not self.audio.rx_queue.empty():
