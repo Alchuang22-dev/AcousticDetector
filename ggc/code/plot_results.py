@@ -5,12 +5,20 @@ import numpy as np
 # ================= 配置区 =================
 # 格式: (真实距离(float), 原始数据文件路径(str), 横轴显示的名称(str))
 # 注意：请确保文件路径指向的是包含10行数据的原始文件，而不是 statistic 文件
+'''
 FILES_TO_PLOT = [
     (0.5, "results/test_results_20251230_203942.txt", "0.5m"),
     (1.0, "results/test_results_20251230_204038.txt", "1.0m"),
     (2.0, "results/test_results_20251230_204114.txt", "2.0m"),
     (4.0, "results/test_results_20251230_204221.txt", "4.0m"),
     (7.0, "results/test_results_20251230_204343.txt", "7.0m"),
+]
+'''
+
+FILES_TO_PLOT = [
+    (3.0, "results/test_results_20251230_214903.txt", "silence"),
+    (3.0, "results/test_results_20251230_215018.txt", "human voice"),
+    (3.0, "results/test_results_20251230_215141.txt", "noisy music"),
 ]
 # =========================================
 
