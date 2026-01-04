@@ -65,7 +65,7 @@ class NetworkConfig:
     target_listen_port: int = 50001
     target_ip: str = "192.168.1.101"    # 目标设备 IP（锚节点配置）
     anchor_ip: str = "192.168.1.100"    # 锚节点 IP（目标节点配置）
-    start_guard: float = 0.5            # start_round 后锚节点等待时间
+    start_guard: float = 0.4            # start_round 后锚节点等待时间
     round_timeout: float = 5.0          # 等待对端结果超时时间
 
 
