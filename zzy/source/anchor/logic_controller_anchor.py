@@ -24,15 +24,13 @@ class AnchorLogic:
         self.processor = SignalProcessor()
         
         # === 双层滤波架构 ===
-        self.raw_history = deque(maxlen=5)
+        self.raw_history = deque(maxlen=5) # 用于计算中值和抖动
         self.kalman = KalmanFilter(R=2.0, Q=0.5, initial_value=0.0)
         
         self.audio = AudioEngine() 
         self.audio.start()
         
-        # 基础寻峰阈值 (低于此值算法本身就找不到峰了)
         self.peak_threshold = 0.15 
-        
         self.state = "INIT_RANGING" 
         
         self._regenerate_signal()
@@ -79,39 +77,22 @@ class AnchorLogic:
         finally:
             self.net.client_conn.settimeout(None)
 
-    # [核心修改] 基于空旷环境模型的动态障碍物检测
-    def _analyze_link_status(self, distance_cm, signal_quality):
-        """
-        根据距离动态计算预期信号强度。
-        如果实际强度显著低于该距离下的预期值，判定为障碍。
-        """
+    def _analyze_link_status(self, distance_cm, signal_quality, raw_std_dev):
         dist_m = distance_cm / 100.0
         
-        # === 1. 空旷环境衰减模型 (Open Space Model) ===
-        # 经验公式：近处(0m)基准为0.75，每增加1米衰减约 0.05
-        # 这比吸音室模型要"强"一些，因为空旷环境有地面反射辅助
-        expected_quality = 0.75 - (dist_m * 0.05)
-        
-        # 修正：无论多远，预期值不应低于 0.28 (因为我们只要直达波)
-        expected_quality = max(0.28, expected_quality)
-        
-        # === 2. 障碍判定阈值 (Tolerance) ===
-        # 我们允许实际值比预期值低 0.12 (容错区间)
-        # 如果低得更多，说明直达波被遮挡了
-        obstacle_threshold = expected_quality - 0.12
-        
-        # 绝对底线：如果低于 0.18，无论距离多远，都是极弱信号/障碍
-        obstacle_threshold = max(0.18, obstacle_threshold)
+        if raw_std_dev > 40.0:
+            return "UNSTABLE (Jitter)", False, 0.0
 
-        # === 3. 判定 ===
-        if signal_quality < obstacle_threshold:
-            # 返回: (状态字符串, 是否健康, 理论阈值用于调试)
-            return "OBSTACLE", False, obstacle_threshold
+        expected_quality = 0.62 - (dist_m * 0.02)
+        threshold = max(0.35, expected_quality - 0.12)
+
+        if signal_quality < threshold:
+            return "OBSTACLE (Weak)", False, threshold
         
-        return "LOS (Clear)", True, obstacle_threshold
+        return "LOS (Clear)", True, threshold
 
     def _loop(self):
-        logger.info("Anchor Loop Started (Open-Space Obstacle Detection)")
+        logger.info("Anchor Loop Started (Diagnostic Mode)")
         
         config_synced = False
         consecutive_errors = 0
@@ -154,14 +135,17 @@ class AnchorLogic:
                         time.sleep(0.5)
                         continue
                     
-                    # DSP 处理
+                    # === 1. DSP 处理 ===
                     idx_a_tx, val_a_tx = self.processor.find_peak(
                         raw_recording, self.sig_anchor, min_delay_sec=0.005
                     )
-
                     idx_a_rx, val_a_rx = self.processor.find_peak(
                         raw_recording, self.sig_target, min_delay_sec=target_delay + 0.005
                     )
+
+                    # === 2. 计算信号健康诊断信息 (仿visualize.py) ===
+                    # 无论测距是否成功，都计算这些物理指标
+                    sig_stats = self.processor.calculate_signal_stats(raw_recording)
 
                     # 可视化 (30% 概率)
                     if np.random.rand() < 0.3:
@@ -183,7 +167,7 @@ class AnchorLogic:
                         self.net.client_conn.settimeout(None)
                     except Exception: pass
 
-                    # 计算逻辑
+                    # === 3. 结果处理 ===
                     if idx_a_tx is not None and idx_a_rx is not None and \
                        target_data and 'delta_t' in target_data:
                         
@@ -194,23 +178,25 @@ class AnchorLogic:
                         raw_dist -= self.cfg.DISTANCE_OFFSET_CM
                         
                         if 0 <= raw_dist <= 3000:
-                            # 1. 滤波
+                            # 1. 更新历史队列
                             self.raw_history.append(raw_dist)
+                            
+                            # 2. 计算中值和抖动
                             if len(self.raw_history) >= 3:
                                 median_dist = np.median(self.raw_history)
+                                std_dev = np.std(self.raw_history) 
                             else:
                                 median_dist = raw_dist
+                                std_dev = 0.0
                             
                             filtered_dist = self.kalman.filter(median_dist)
                             consecutive_errors = 0
                             
-                            # === [核心] 障碍物检测 ===
-                            # 传入 filtered_dist (稳定距离) 和 val_a_rx (当前信号强度)
-                            status_str, is_healthy, debug_thr = self._analyze_link_status(filtered_dist, val_a_rx)
+                            # 3. 链路状态分析
+                            status_str, is_healthy, debug_thr = self._analyze_link_status(filtered_dist, val_a_rx, std_dev)
                             
-                            # 调试日志：如果被判定为障碍，输出详细比对
                             if not is_healthy:
-                                logger.info(f"[Obs] Dist={filtered_dist:.0f}cm | Quality={val_a_rx:.2f} < Thr={debug_thr:.2f}")
+                                logger.info(f"[Obs] Dist={filtered_dist:.0f}cm | Qual={val_a_rx:.2f}<{debug_thr:.2f} | Std={std_dev:.1f}")
 
                             logger.info(f"TWR: Raw={raw_dist:.1f} -> Filt={filtered_dist:.1f} | {status_str}")
                             
@@ -222,8 +208,14 @@ class AnchorLogic:
                                 'delta_a': round(delta_time_a * 1000, 2),   
                                 'delta_b': round(delta_time_b * 1000, 2),   
                                 'ts_info': f"Sim:{val_a_tx:.2f}/{val_a_rx:.2f}",
-                                'status': status_str, # 前端根据此字段变红
-                                'timestamp': datetime.now().strftime("%H:%M:%S") 
+                                'status': status_str,
+                                'timestamp': datetime.now().strftime("%H:%M:%S"),
+                                # === [新增] 诊断字段 ===
+                                'snr': round(sig_stats['snr'], 1),      # 信噪比 (dB)
+                                'peak': round(sig_stats['max'], 2),     # 峰值幅度
+                                'noise': round(sig_stats['noise'], 4),  # 底噪水平
+                                'jitter': round(std_dev, 1),            # 距离抖动 (cm)
+                                'conf': round(val_a_rx, 2)              # NCC置信度
                             }
                             self.emit('result_update', res)
                             self.net.send_to_target(res)

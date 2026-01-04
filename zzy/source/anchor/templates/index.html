@@ -26,7 +26,6 @@
         .btn-update { background-color: #0288d1; color: white; padding: 8px 15px; font-size: 14px; width: 100%; margin-top: 10px; }
         .btn:disabled { background-color: #555; cursor: not-allowed; opacity: 0.7; }
         
-        /* Debug Input Style */
         .debug-input { background: #333; border: 2px solid #555; color: #69f0ae; padding: 10px; border-radius: 5px; width: 100%; box-sizing: border-box; font-size: 16px; margin-bottom: 10px; }
         .debug-input:focus { border-color: #69f0ae; outline: none; }
 
@@ -40,6 +39,12 @@
         th { color: #888; }
         
         .chart-container { position: relative; height: 180px; width: 100%; margin-bottom: 10px; }
+
+        /* Diagnostics Grid */
+        .diag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; text-align: center; }
+        .diag-box { background: #2a2a2a; padding: 10px; border-radius: 5px; border: 1px solid #444; }
+        .diag-val { font-size: 20px; font-weight: bold; color: #ff9800; }
+        .diag-label { font-size: 12px; color: #888; margin-top: 5px; }
         
         /* Modal for Analysis */
         .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.8); }
@@ -62,7 +67,7 @@
     <div class="card full-width">
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <div>
-                <h1 style="margin:0">Anchor Dashboard <span style="font-size:0.5em; color:#ff9800">[DEBUG]</span></h1>
+                <h1 style="margin:0">Anchor Dashboard <span style="font-size:0.5em; color:#ff9800">[DIAGNOSTIC]</span></h1>
                 <small>IP: <span id="localIp">Loading...</span> | Port: <span id="netPort">--</span></small>
             </div>
             <div>
@@ -105,6 +110,32 @@
         <div class="chart-container"><canvas id="spectrumChart"></canvas></div>
         <div style="text-align: right;"><small style="color:#ff9800">Frequency Domain (FFT)</small></div>
     </div>
+    
+    <div class="card full-width">
+        <h2>Signal Diagnostics (Real-time)</h2>
+        <div class="diag-grid">
+            <div class="diag-box">
+                <div class="diag-val" id="valConf">--</div>
+                <div class="diag-label">Confidence (NCC)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valSnr">--</div>
+                <div class="diag-label">Est. SNR (dB)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valPeak">--</div>
+                <div class="diag-label">Peak Amp (0-1)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valNoise">--</div>
+                <div class="diag-label">Noise Floor</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valJitter">--</div>
+                <div class="diag-label">Jitter (cm)</div>
+            </div>
+        </div>
+    </div>
 
     <div class="card full-width">
         <h2>History</h2>
@@ -146,7 +177,7 @@
     const socket = io();
     let chartWave, chartSpec, chartAnalysis;
     let isRanging = false;
-    let sessionData = []; // Store {time, raw, med, filt}
+    let sessionData = []; 
 
     window.onload = function() { 
         initCharts(); 
@@ -160,7 +191,6 @@
         });
     }
 
-    // --- Socket Events ---
     socket.on('status_update', (data) => {
         const badge = document.getElementById('targetStatusBadge');
         const text = document.getElementById('targetStatusText');
@@ -172,27 +202,45 @@
 
     socket.on('result_update', (data) => {
         if(data.valid) {
-            // [Preserved] Update History Table
+            // Update History
             const row = document.getElementById('historyTableBody').insertRow(0);
             row.innerHTML = `<td>${data.timestamp}</td><td style="color:#69f0ae;font-weight:bold">${data.distance}</td><td>${data.delta_a}</td><td>${data.delta_b}</td>`;
             if(document.getElementById('historyTableBody').rows.length > 10) document.getElementById('historyTableBody').deleteRow(10);
             
-            // 动态改变大数字的颜色
+            // Update Main Display
             const distElem = document.getElementById('currentDist');
             distElem.innerText = data.distance;
             
-            // [FIX] 匹配后端发送的 "OBSTACLE" 字符串
-            if (data.status === "OBSTACLE" || data.status === "WEAK/OBSTACLE") {
-                distElem.style.color = "#ff5252"; // 红色警告
-                document.getElementById('targetStatusText').innerText = "OBSTACLE";
+            // Status Check
+            if (data.status && (data.status.includes("OBSTACLE") || data.status.includes("UNSTABLE"))) {
+                distElem.style.color = "#ff5252"; 
+                let warningText = "WARNING";
+                if (data.status.includes("OBSTACLE")) warningText = "OBSTACLE"; 
+                if (data.status.includes("UNSTABLE")) warningText = "JITTER";   
+                
+                document.getElementById('targetStatusText').innerText = warningText;
                 document.getElementById('targetStatusBadge').className = 'status-badge disconnected'; 
             } else {
-                distElem.style.color = "#69f0ae"; // 绿色正常
-                document.getElementById('targetStatusText').innerText = "CONNECTED";
+                distElem.style.color = "#69f0ae"; 
+                document.getElementById('targetStatusText').innerText = "CONNECTED"; 
                 document.getElementById('targetStatusBadge').className = 'status-badge connected';
             }
 
-            // [New] Record data for analysis
+            // [New] Update Signal Diagnostics Panel
+            if (data.snr !== undefined) {
+                document.getElementById('valConf').innerText = data.conf;
+                document.getElementById('valSnr').innerText = data.snr;
+                document.getElementById('valPeak').innerText = data.peak;
+                document.getElementById('valNoise').innerText = data.noise;
+                document.getElementById('valJitter').innerText = data.jitter;
+                
+                // Optional: Color code SNR
+                document.getElementById('valSnr').style.color = data.snr > 10 ? '#69f0ae' : '#ff9800';
+                // Optional: Color code Confidence
+                document.getElementById('valConf').style.color = data.conf > 0.4 ? '#69f0ae' : '#ff9800';
+            }
+
+            // Record data
             if(isRanging) {
                 sessionData.push({
                     timestamp: data.timestamp,
@@ -214,7 +262,6 @@
         }
     });
 
-    // [Preserved] Spectrum Update Logic
     socket.on('spectrum_update', (msg) => {
         if(chartSpec) {
             if (chartSpec.data.labels.length !== msg.freqs.length) {
@@ -227,9 +274,8 @@
 
     socket.on('server_log', (d) => addLog(d.msg));
 
-    // --- Control Logic ---
     function startRanging() { 
-        sessionData = []; // Clear old data
+        sessionData = []; 
         socket.emit('command', {cmd: 'start'}); 
         isRanging = true; 
         toggleBtn(true); 
@@ -239,8 +285,6 @@
         socket.emit('command', {cmd: 'stop'}); 
         isRanging = false; 
         toggleBtn(false); 
-        
-        // Trigger Analysis automatically
         setTimeout(analyzeSession, 500); 
     }
 
@@ -265,14 +309,11 @@
             { label: 'Kalman', data: dataFilt, borderColor: '#69f0ae', borderWidth: 3, pointRadius: 0 }
         ];
 
-        // === Logic: Static vs Dynamic ===
         if(realDistInput) {
-            // STATIC TEST
             const realVal = parseFloat(realDistInput);
             document.getElementById('reportTitle').innerText = `Static Test Analysis (Truth: ${realVal}cm)`;
             statsBox.style.display = 'grid';
 
-            // Calc Stats
             const values = dataFilt;
             const n = values.length;
             const mean = values.reduce((a,b)=>a+b,0) / n;
@@ -302,7 +343,6 @@
             });
 
         } else {
-            // DYNAMIC TEST
             document.getElementById('reportTitle').innerText = "Dynamic Trajectory Analysis";
             statsBox.style.display = 'none';
 
@@ -315,7 +355,6 @@
                 }
             });
         }
-
         modal.style.display = "block";
     }
 
@@ -365,8 +404,6 @@
             data: { labels: Array(500).fill(''), datasets: [{ label: 'Amp', data: [], borderColor: '#4fc3f7', borderWidth: 1, pointRadius:0, tension: 0.1 }] },
             options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { min:-1, max:1, grid:{color:'#333'} }, x: { display:false } }, plugins: { legend: { display: false } } }
         });
-
-        // [Preserved] Spectrum Chart
         const ctxSpec = document.getElementById('spectrumChart').getContext('2d');
         chartSpec = new Chart(ctxSpec, {
             type: 'bar',

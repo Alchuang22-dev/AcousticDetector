@@ -164,6 +164,37 @@ class SignalProcessor:
     def render_ascii_spectrum(self, q_report):
         if not q_report: return "No Data"
         return f"Peak: {q_report['max_amp']:.2f}"
+    
+    def calculate_signal_stats(self, recording):
+        """
+        计算详细的信号统计信息：RMS, SNR, Max Amp
+        """
+        if len(recording) == 0:
+            return {"rms": 0.0, "max": 0.0, "snr": 0.0, "noise_floor": 0.0}
+
+        # 1. 最大幅度
+        max_val = float(np.max(np.abs(recording)))
+        
+        # 2. 整体 RMS 能量
+        rms = float(np.sqrt(np.mean(recording**2)))
+        
+        # 3. 估算底噪 (假设录音前 5% 的数据主要是环境噪音)
+        # visualize.py 使用的是前10个能量窗，这里我们直接取前 5% 的样本
+        noise_len = max(10, int(len(recording) * 0.05))
+        noise_seg = recording[:noise_len]
+        noise_rms = float(np.sqrt(np.mean(noise_seg**2))) + 1e-9 # 防止除零
+        
+        # 4. 信噪比 (SNR) 估算 (dB)
+        # SNR = 20 * log10(Signal_Peak / Noise_RMS)
+        # 注意：这里用 Peak vs Noise RMS 是一种常见的简单估算
+        snr = 20 * np.log10((max_val + 1e-9) / noise_rms)
+        
+        return {
+            "max": max_val,
+            "rms": rms,
+            "noise": noise_rms,
+            "snr": snr
+        }
 
 # [Fix] 补全被误删的卡尔曼滤波器
 class KalmanFilter:
