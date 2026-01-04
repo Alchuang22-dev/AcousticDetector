@@ -1,3 +1,5 @@
+# 代码结构
+
 ```
 acoustic_ranging/
 ├── common/                  # [公共库]
@@ -19,3 +21,13 @@ acoustic_ranging/
     └── templates/
         └── index.html       # 前端: 连接配置, 信号监控
 ```
+
+# 运行方式
+
+```
+pip install -r requirements.txt
+cd source
+python -m anchor.main
+python -m target.main
+```
+如果出现报错，请检查您的设备通道数/采样率是否和`acoutsic_io.py`中的数一致。如果不一致，修改该文件。

@@ -20,10 +20,10 @@ class SystemConfig:
     # --- 测距时序参数 ---
     # 给声卡留出 300ms 启动时间，兼顾稳定性和刷新率
     # 如果电脑性能极好，未来可尝试挑战 0.2
-    TARGET_DELAY = 0.3     
+    TARGET_DELAY = 0.2     
     
     # 默认录音时长 (会被动态逻辑覆盖，但保留作为安全底线)
-    REC_DURATION = 0.6     
+    REC_DURATION = 0.5     
     
     # 网络参数
     DEFAULT_PORT = 8888

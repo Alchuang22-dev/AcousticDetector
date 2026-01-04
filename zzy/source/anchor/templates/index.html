@@ -172,8 +172,6 @@
 
     socket.on('result_update', (data) => {
         if(data.valid) {
-            document.getElementById('currentDist').innerText = data.distance;
-            
             // [Preserved] Update History Table
             const row = document.getElementById('historyTableBody').insertRow(0);
             row.innerHTML = `<td>${data.timestamp}</td><td style="color:#69f0ae;font-weight:bold">${data.distance}</td><td>${data.delta_a}</td><td>${data.delta_b}</td>`;
@@ -183,11 +181,11 @@
             const distElem = document.getElementById('currentDist');
             distElem.innerText = data.distance;
             
-            if (data.status === "WEAK/OBSTACLE") {
+            // [FIX] 匹配后端发送的 "OBSTACLE" 字符串
+            if (data.status === "OBSTACLE" || data.status === "WEAK/OBSTACLE") {
                 distElem.style.color = "#ff5252"; // 红色警告
-                // 也可以加个文字提示
                 document.getElementById('targetStatusText').innerText = "OBSTACLE";
-                document.getElementById('targetStatusBadge').className = 'status-badge disconnected'; // 借用红色样式
+                document.getElementById('targetStatusBadge').className = 'status-badge disconnected'; 
             } else {
                 distElem.style.color = "#69f0ae"; // 绿色正常
                 document.getElementById('targetStatusText').innerText = "CONNECTED";

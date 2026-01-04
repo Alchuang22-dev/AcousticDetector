@@ -8,7 +8,7 @@ class SignalFactory:
     @staticmethod
     def create_chirp(start_freq, end_freq, duration, fs=48000):
         t = np.linspace(0, duration, int(fs * duration))
-        # SoundRuler 使用 Tukey 窗，边缘更平滑，能量更饱满
+        # 使用 Tukey 窗，边缘更平滑，能量更饱满
         try:
             w = signal.windows.tukey(len(t), alpha=0.2)
         except AttributeError:
@@ -69,7 +69,6 @@ class SignalProcessor:
 
     def find_peak(self, recording, template, min_delay_sec=0.0):
         """
-        [SoundRuler 核心算法复刻] 
         基于归一化互相关 (NCC) 的智能寻峰
         """
         if len(recording) == 0: return None, 0.0
@@ -106,7 +105,7 @@ class SignalProcessor:
         if min_samples < len(abs_ncc):
             abs_ncc[:min_samples] = 0
             
-        # === [核心修复] 首峰检测算法 ===
+        # === 首峰检测算法 ===
         
         # 1. 先找到全局最大值，作为参考基准
         global_max_idx = np.argmax(abs_ncc)
