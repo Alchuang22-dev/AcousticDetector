@@ -1,4 +1,3 @@
-# dsp_utils.py
 import numpy as np
 from scipy import signal
 import json
@@ -7,7 +6,7 @@ import time
 import config
 
 # ==========================================
-# 1. 滤波器设计 (新增)
+# 1. 滤波器设计
 # ==========================================
 def butter_bandpass(lowcut, highcut, fs, order=4):
     nyq = 0.5 * fs
@@ -47,11 +46,10 @@ def generate_chirp(f_start, f_end, duration=config.CHIRP_DURATION, sr=config.SAM
     return sig
 
 # ==========================================
-# 3. 核心算法: 智能 NCC 寻峰 (已更新)
+# 3. 核心算法: 智能 NCC 寻峰
 # ==========================================
 def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION, sr=config.SAMPLE_RATE, f_range=None):
     """
-    [增强版] 
     1. 带通滤波 (如果指定了 f_range)
     2. NCC 计算
     3. 基于 Prominence 的寻峰 (抗反射)
@@ -113,7 +111,7 @@ def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION,
             return 0.0 
         peak_idx = float(global_max_idx)
     else:
-        # [核心逻辑] 寻找“最早的有效峰”
+        # 寻找“最早的有效峰”
         # 很多时候，反射波幅度比直达波还大。
         # 策略：找到最高峰，然后看它前面有没有幅度达到它 60% 的峰。
         # 如果有，前面的通常是直达波。
@@ -133,7 +131,7 @@ def find_peak_ncc(recording, template, min_delay_sec=config.BLIND_ZONE_DURATION,
         else:
             peak_idx = float(peaks[0])
 
-    # --- 步骤 D: 抛物线插值 (Sub-sample accuracy) ---
+    # --- 步骤 D: 抛物线插值 ---
     i = int(peak_idx)
     if 0 < i < len(abs_ncc) - 1:
         y0 = abs_ncc[i - 1]

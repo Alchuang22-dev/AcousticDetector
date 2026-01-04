@@ -1,4 +1,3 @@
-# target_app.py
 import tkinter as tk
 from tkinter import ttk, messagebox
 import threading
@@ -63,7 +62,6 @@ class TargetApp:
         ctrl_frame.pack(pady=10)
         self.calib_btn = ttk.Button(ctrl_frame, text="Calibration (5x)", command=self.start_calibration, state=tk.DISABLED)
         self.calib_btn.pack(side=tk.LEFT, padx=5)
-        # [UI Update] 显示 20x
         self.auto_btn = ttk.Button(ctrl_frame, text="Auto Test (20x)", command=self.start_auto_test, state=tk.DISABLED)
         self.auto_btn.pack(side=tk.LEFT, padx=5)
         self.stop_btn = ttk.Button(ctrl_frame, text="STOP", command=self.stop_task, state=tk.DISABLED)
@@ -131,7 +129,6 @@ class TargetApp:
             target_count = config.CALIBRATION_SAMPLES
             self.log(f"--- Starting Calibration ({target_count} samples) ---")
         elif self.current_mode == 'auto_test':
-            # [修改] 增加到 20 次
             target_count = 20
             self.log(f"--- Starting Auto Test ({target_count} samples) ---")
             

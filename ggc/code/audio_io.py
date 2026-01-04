@@ -1,4 +1,3 @@
-# audio_io.py
 import sounddevice as sd
 import numpy as np
 import threading
@@ -88,11 +87,6 @@ class AudioEngine:
             self.stream.close()
 
     def _hardware_callback(self, indata, outdata, frames, time_info, status):
-        """
-        核心回调：
-        1. 强制只使用 indata 的第0个通道。
-        2. 强制将单声道数据复制到 outdata 的两个通道（避免只有一边有声）。
-        """
         if status:
             pass # 忽略欠载/过载警告，避免刷屏
 
@@ -135,7 +129,6 @@ class AudioEngine:
         outdata.fill(0)
         # 放入队列供UI读取 (降采样以减少开销)
         if not self.rx_queue.full():
-            # Copy data to avoid buffer overwrite issues
             self.rx_queue.put_nowait(indata[:, 0].copy())
 
     def measure_precision_sequence(self, signal_to_play, delay_seconds, rec_duration_seconds):

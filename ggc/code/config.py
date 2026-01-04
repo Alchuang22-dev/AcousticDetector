@@ -1,4 +1,3 @@
-# config.py
 import os
 
 # Audio Settings
@@ -15,13 +14,13 @@ TARGET_F_END = 8000
 
 # Timing
 TARGET_WAIT_TIME = 0.3
-# [新增] 近场盲区 (秒)。防止直接耦合的电信号或极近的反射误触发
+# 近场盲区 (秒)。防止直接耦合的电信号或极近的反射误触发
 BLIND_ZONE_DURATION = 0.005 
 
 # Network
 PORT = 20000
 SPEED_OF_SOUND = 343.0
-# [优化] 提高增益以应对远距离，但需注意不要削波
+# 提高增益以应对远距离，但需注意不要削波
 PLAY_GAIN = 0.8 
 
 # 物理校准
@@ -42,7 +41,7 @@ DEFAULT_COEFF_A = 0.0
 DEFAULT_COEFF_B = 1.0
 DEFAULT_COEFF_C = 0.0
 
-# [新增] 卡尔曼滤波器参数
+# 卡尔曼滤波器参数
 # R: 测量噪声协方差 (越大越不信任测量值，越平滑但滞后)
 # Q: 过程噪声协方差 (越大越信任动态变化)
 KALMAN_R = 2.0

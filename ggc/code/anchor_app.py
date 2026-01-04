@@ -1,4 +1,3 @@
-# anchor_app.py
 import tkinter as tk
 from tkinter import ttk
 import threading
@@ -11,7 +10,7 @@ import socket
 import config
 import dsp_utils
 import comms
-import audio_io # 引入新引擎
+import audio_io
 
 class AnchorApp:
     def __init__(self, root):
@@ -19,7 +18,6 @@ class AnchorApp:
         self.root.title("Anchor Node (Server) - Mono Engine")
         self.root.geometry("650x700")
         
-        # 1. 初始化新音频引擎
         self.audio = audio_io.AudioEngine()
         self.audio.start()
         
@@ -39,9 +37,7 @@ class AnchorApp:
         # 启动波形刷新定时器
         self._update_waveform_loop()
 
-    # ... (_setup_ui, log, toggle_beacon, _server_loop 保持不变) ...
     def _setup_ui(self):
-        # 请直接复用之前的 UI 代码
         frame = ttk.Frame(self.root, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         ttk.Label(frame, text="Anchor Node (Server)", font=("Arial", 14, "bold")).pack(pady=5)
@@ -101,7 +97,7 @@ class AnchorApp:
             if not is_ready: raise Exception("Client not ready")
             self.root.after(0, lambda: self.mode_label.config(text=f"Mode: {client_mode}"))
 
-            # [修改] 使用 AudioEngine 进行测量
+            # 使用 AudioEngine 进行测量
             # 注意：这里传入的是纯 Chirp 信号，AudioEngine 会处理补零和录音
             raw_recording = self.audio.measure_precision_sequence(
                 signal_to_play=self.chirp_own * config.PLAY_GAIN, 
@@ -111,7 +107,7 @@ class AnchorApp:
             
             if len(raw_recording) == 0: return
 
-            # [修改] 传入频率范围，启用带通滤波
+            # 传入频率范围，启用带通滤波
             # Anchor 找自己 (ANCHOR_F_START ~ ANCHOR_F_END)
             t_own = dsp_utils.find_peak_ncc(
                 raw_recording, self.chirp_own, 

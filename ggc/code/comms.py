@@ -1,4 +1,3 @@
-# comms.py
 import socket
 import numpy as np
 import config
@@ -31,7 +30,6 @@ class AnchorComms:
         try:
             self.conn, self.addr = self.server_socket.accept()
             self.conn.settimeout(None)
-            # 增加 TCP_NODELAY 以减少延迟
             self.conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return self.addr
         except socket.timeout:
@@ -41,7 +39,7 @@ class AnchorComms:
             return None
 
     def flush_input_buffer(self):
-        """[新增] 清空 socket 接收缓冲区，防止旧数据干扰"""
+        """清空 socket 接收缓冲区，防止旧数据干扰"""
         if not self.conn: return
         try:
             self.conn.settimeout(0.005) # 极短超时
