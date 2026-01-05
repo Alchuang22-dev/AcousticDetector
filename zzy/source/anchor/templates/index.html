@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Anchor Node - Debug & Analysis</title>
+    <script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #121212; color: #e0e0e0; margin: 0; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .card { background-color: #1e1e1e; border-radius: 8px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        .full-width { grid-column: span 2; }
+        
+        h2 { margin-top: 0; color: #4fc3f7; border-bottom: 1px solid #333; padding-bottom: 10px; }
+        .status-badge { padding: 5px 10px; border-radius: 4px; font-weight: bold; }
+        .connected { background-color: #2e7d32; color: white; }
+        .disconnected { background-color: #c62828; color: white; }
+        
+        .big-number { font-size: 4em; font-weight: bold; text-align: center; color: #69f0ae; margin: 20px 0; }
+        .unit { font-size: 0.3em; color: #888; }
+        
+        .btn { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; font-weight: bold; margin-right: 10px; transition: background 0.3s; }
+        .btn-start { background-color: #2e7d32; color: white; }
+        .btn-stop { background-color: #c62828; color: white; }
+        .btn-update { background-color: #0288d1; color: white; padding: 8px 15px; font-size: 14px; width: 100%; margin-top: 10px; }
+        .btn:disabled { background-color: #555; cursor: not-allowed; opacity: 0.7; }
+        
+        .debug-input { background: #333; border: 2px solid #555; color: #69f0ae; padding: 10px; border-radius: 5px; width: 100%; box-sizing: border-box; font-size: 16px; margin-bottom: 10px; }
+        .debug-input:focus { border-color: #69f0ae; outline: none; }
+
+        .log-box { height: 200px; overflow-y: auto; background: #000; padding: 10px; font-family: monospace; font-size: 12px; border: 1px solid #333; }
+        .log-item { margin-bottom: 4px; border-bottom: 1px solid #222; color: #aaa; }
+        .log-warn { color: #ffca28; }
+        .log-err { color: #ff5252; }
+        
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { text-align: left; padding: 8px; border-bottom: 1px solid #333; }
+        th { color: #888; }
+        
+        .chart-container { position: relative; height: 180px; width: 100%; margin-bottom: 10px; }
+
+        /* Diagnostics Grid */
+        .diag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; text-align: center; }
+        .diag-box { background: #2a2a2a; padding: 10px; border-radius: 5px; border: 1px solid #444; }
+        .diag-val { font-size: 20px; font-weight: bold; color: #ff9800; }
+        .diag-label { font-size: 12px; color: #888; margin-top: 5px; }
+        
+        /* Modal for Analysis */
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.8); }
+        .modal-content { background-color: #1e1e1e; margin: 5% auto; padding: 20px; border: 1px solid #444; width: 80%; max-width: 900px; border-radius: 8px; }
+        .close { color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer; }
+        .close:hover { color: white; }
+        .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; text-align: center; }
+        .stat-box { background: #2a2a2a; padding: 15px; border-radius: 5px; }
+        .stat-val { font-size: 24px; font-weight: bold; color: #4fc3f7; }
+        .stat-label { font-size: 12px; color: #888; }
+
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+        .form-group label { display: block; font-size: 12px; color: #888; margin-bottom: 2px; }
+        .form-group input { width: 100%; background: #333; border: 1px solid #555; color: white; padding: 6px; box-sizing: border-box; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="card full-width">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+                <h1 style="margin:0">Anchor Dashboard <span style="font-size:0.5em; color:#ff9800">[DIAGNOSTIC]</span></h1>
+                <small>IP: <span id="localIp">Loading...</span> | Port: <span id="netPort">--</span></small>
+            </div>
+            <div>
+                <span id="targetStatusBadge" class="status-badge disconnected">Target: <span id="targetStatusText">WAITING</span></span>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Control & Analysis</h2>
+        <div class="big-number">
+            <span id="currentDist">--.--</span> <span class="unit">cm</span>
+        </div>
+        
+        <div style="margin-bottom: 15px;">
+            <label style="color:#888; font-size:12px;">Real Physical Distance (cm) [Optional]</label>
+            <input type="number" id="realDist" class="debug-input" placeholder="Enter true distance for static test analysis...">
+        </div>
+
+        <div style="text-align: center; margin-bottom: 20px;">
+            <button id="btnStart" class="btn btn-start" onclick="startRanging()" disabled>START TEST</button>
+            <button id="btnStop" class="btn btn-stop" onclick="stopRanging()" disabled>STOP & ANALYZE</button>
+        </div>
+        
+        <hr style="border: 0; border-top: 1px solid #333; margin: 15px 0;">
+        
+        <h3>Config</h3>
+        <div class="form-grid">
+            <div class="form-group"><label>Rec Duration (s)</label><input type="number" step="0.1" id="recDuration" value="1.2"></div>
+            <div class="form-group"><label>Min Peak Height</label><input type="number" step="0.01" id="peakThreshold" value="0.15"></div>
+        </div>
+        <button class="btn btn-update" onclick="updateConfig()">Apply Settings</button>
+    </div>
+
+    <div class="card">
+        <h2>Signal Monitor</h2>
+        <div class="chart-container"><canvas id="waveformChart"></canvas></div>
+        <div style="text-align: right; margin-bottom: 10px;"><small style="color:#4fc3f7">Time Domain</small></div>
+
+        <div class="chart-container"><canvas id="spectrumChart"></canvas></div>
+        <div style="text-align: right;"><small style="color:#ff9800">Frequency Domain (FFT)</small></div>
+    </div>
+    
+    <div class="card full-width">
+        <h2>Signal Diagnostics (Real-time)</h2>
+        <div class="diag-grid">
+            <div class="diag-box">
+                <div class="diag-val" id="valConf">--</div>
+                <div class="diag-label">Confidence (NCC)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valSnr">--</div>
+                <div class="diag-label">Est. SNR (dB)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valPeak">--</div>
+                <div class="diag-label">Peak Amp (0-1)</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valNoise">--</div>
+                <div class="diag-label">Noise Floor</div>
+            </div>
+            <div class="diag-box">
+                <div class="diag-val" id="valJitter">--</div>
+                <div class="diag-label">Jitter (cm)</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card full-width">
+        <h2>History</h2>
+        <table>
+            <thead><tr><th>Time</th><th>Dist (cm)</th><th>ΔTa (ms)</th><th>ΔTb (ms)</th></tr></thead>
+            <tbody id="historyTableBody"></tbody>
+        </table>
+    </div>
+
+    <div class="card full-width">
+        <h2>System Logs</h2>
+        <div class="log-box" id="logBox"></div>
+    </div>
+</div>
+
+<div id="analysisModal" class="modal">
+    <div class="modal-content">
+        <span class="close" onclick="closeModal()">&times;</span>
+        <h2 id="reportTitle">Test Analysis Report</h2>
+        
+        <div id="statsSection" class="stat-grid" style="display:none">
+            <div class="stat-box"><div class="stat-val" id="statMean">--</div><div class="stat-label">Mean Dist (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statStd">--</div><div class="stat-label">Std Dev (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statErr">--</div><div class="stat-label">Avg Error (cm)</div></div>
+            <div class="stat-box"><div class="stat-val" id="statRmse">--</div><div class="stat-label">RMSE (cm)</div></div>
+        </div>
+
+        <div style="height: 300px; width: 100%;">
+            <canvas id="analysisChart"></canvas>
+        </div>
+
+        <div style="margin-top: 20px; text-align: right;">
+            <button class="btn btn-update" style="width: auto;" onclick="exportCSV()">Download Raw Data (.CSV)</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const socket = io();
+    let chartWave, chartSpec, chartAnalysis;
+    let isRanging = false;
+    let sessionData = []; 
+
+    window.onload = function() { 
+        initCharts(); 
+        fetchSystemInfo(); 
+    };
+
+    function fetchSystemInfo() {
+        fetch('/api/ip').then(r=>r.json()).then(d=>{ document.getElementById('localIp').innerText = d.ip; });
+        fetch('/api/health').then(r=>r.json()).then(d=>{ 
+            document.getElementById('netPort').innerText = d.net_port;
+        });
+    }
+
+    socket.on('status_update', (data) => {
+        const badge = document.getElementById('targetStatusBadge');
+        const text = document.getElementById('targetStatusText');
+        if(data.connected) { badge.className = 'status-badge connected'; text.innerText = 'CONNECTED'; }
+        else { badge.className = 'status-badge disconnected'; text.innerText = 'WAITING'; }
+        document.getElementById('btnStart').disabled = !data.connected || isRanging;
+        addLog(data.connected ? `Target connected: ${data.ip}` : 'Target disconnected');
+    });
+
+    socket.on('result_update', (data) => {
+        if(data.valid) {
+            // Update History
+            const row = document.getElementById('historyTableBody').insertRow(0);
+            row.innerHTML = `<td>${data.timestamp}</td><td style="color:#69f0ae;font-weight:bold">${data.distance}</td><td>${data.delta_a}</td><td>${data.delta_b}</td>`;
+            if(document.getElementById('historyTableBody').rows.length > 10) document.getElementById('historyTableBody').deleteRow(10);
+            
+            // Update Main Display
+            const distElem = document.getElementById('currentDist');
+            distElem.innerText = data.distance;
+            
+            // Status Check
+            if (data.status && (data.status.includes("OBSTACLE") || data.status.includes("UNSTABLE"))) {
+                distElem.style.color = "#ff5252"; 
+                let warningText = "WARNING";
+                if (data.status.includes("OBSTACLE")) warningText = "OBSTACLE"; 
+                if (data.status.includes("UNSTABLE")) warningText = "JITTER";   
+                
+                document.getElementById('targetStatusText').innerText = warningText;
+                document.getElementById('targetStatusBadge').className = 'status-badge disconnected'; 
+            } else {
+                distElem.style.color = "#69f0ae"; 
+                document.getElementById('targetStatusText').innerText = "CONNECTED"; 
+                document.getElementById('targetStatusBadge').className = 'status-badge connected';
+            }
+
+            // [New] Update Signal Diagnostics Panel
+            if (data.snr !== undefined) {
+                document.getElementById('valConf').innerText = data.conf;
+                document.getElementById('valSnr').innerText = data.snr;
+                document.getElementById('valPeak').innerText = data.peak;
+                document.getElementById('valNoise').innerText = data.noise;
+                document.getElementById('valJitter').innerText = data.jitter;
+                
+                // Optional: Color code SNR
+                document.getElementById('valSnr').style.color = data.snr > 10 ? '#69f0ae' : '#ff9800';
+                // Optional: Color code Confidence
+                document.getElementById('valConf').style.color = data.conf > 0.4 ? '#69f0ae' : '#ff9800';
+            }
+
+            // Record data
+            if(isRanging) {
+                sessionData.push({
+                    timestamp: data.timestamp,
+                    t_ms: Date.now(),
+                    raw: data.raw_dist || data.distance, 
+                    med: data.med_dist || data.distance,
+                    filt: data.distance
+                });
+            }
+        } else {
+            addLog(`Ranging failed: ${data.msg}`, 'warn');
+        }
+    });
+
+    socket.on('waveform_update', (msg) => {
+        if(chartWave) {
+            chartWave.data.datasets[0].data = msg.data.slice(0, 800);
+            chartWave.update('none');
+        }
+    });
+
+    socket.on('spectrum_update', (msg) => {
+        if(chartSpec) {
+            if (chartSpec.data.labels.length !== msg.freqs.length) {
+                chartSpec.data.labels = msg.freqs.map(f => Math.round(f));
+            }
+            chartSpec.data.datasets[0].data = msg.mags;
+            chartSpec.update('none');
+        }
+    });
+
+    socket.on('server_log', (d) => addLog(d.msg));
+
+    function startRanging() { 
+        sessionData = []; 
+        socket.emit('command', {cmd: 'start'}); 
+        isRanging = true; 
+        toggleBtn(true); 
+    }
+
+    function stopRanging() { 
+        socket.emit('command', {cmd: 'stop'}); 
+        isRanging = false; 
+        toggleBtn(false); 
+        setTimeout(analyzeSession, 500); 
+    }
+
+    function analyzeSession() {
+        if(sessionData.length === 0) { alert("No data collected!"); return; }
+
+        const realDistInput = document.getElementById('realDist').value;
+        const modal = document.getElementById('analysisModal');
+        const statsBox = document.getElementById('statsSection');
+        const ctx = document.getElementById('analysisChart').getContext('2d');
+        
+        if(chartAnalysis) chartAnalysis.destroy();
+
+        const labels = sessionData.map((d, i) => i);
+        const dataRaw = sessionData.map(d => d.raw);
+        const dataMed = sessionData.map(d => d.med);
+        const dataFilt = sessionData.map(d => d.filt);
+
+        let datasets = [
+            { label: 'Raw', data: dataRaw, borderColor: '#555', borderWidth: 1, pointRadius: 0 },
+            { label: 'Median', data: dataMed, borderColor: '#ff9800', borderWidth: 2, pointRadius: 0 },
+            { label: 'Kalman', data: dataFilt, borderColor: '#69f0ae', borderWidth: 3, pointRadius: 0 }
+        ];
+
+        if(realDistInput) {
+            const realVal = parseFloat(realDistInput);
+            document.getElementById('reportTitle').innerText = `Static Test Analysis (Truth: ${realVal}cm)`;
+            statsBox.style.display = 'grid';
+
+            const values = dataFilt;
+            const n = values.length;
+            const mean = values.reduce((a,b)=>a+b,0) / n;
+            const std = Math.sqrt(values.map(x => Math.pow(x-mean, 2)).reduce((a,b)=>a+b) / n);
+            const errors = values.map(x => x - realVal);
+            const avgErr = errors.reduce((a,b)=>a+b,0) / n;
+            const rmse = Math.sqrt(errors.map(x => x*x).reduce((a,b)=>a+b) / n);
+
+            document.getElementById('statMean').innerText = mean.toFixed(2);
+            document.getElementById('statStd').innerText = std.toFixed(2);
+            document.getElementById('statErr').innerText = avgErr.toFixed(2);
+            document.getElementById('statRmse').innerText = rmse.toFixed(2);
+
+            datasets.push({
+                label: 'Ground Truth', data: Array(n).fill(realVal),
+                borderColor: '#ff5252', borderDash: [5, 5], borderWidth: 2, pointRadius: 0
+            });
+
+            chartAnalysis = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Distance vs Time (Samples)' } },
+                    scales: { y: { title: {display:true, text:'Distance (cm)'} } }
+                }
+            });
+
+        } else {
+            document.getElementById('reportTitle').innerText = "Dynamic Trajectory Analysis";
+            statsBox.style.display = 'none';
+
+            chartAnalysis = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Movement Trajectory' } }
+                }
+            });
+        }
+        modal.style.display = "block";
+    }
+
+    function exportCSV() {
+        if(sessionData.length === 0) return;
+        let csvContent = "data:text/csv;charset=utf-8,Time,Raw(cm),Median(cm),Filtered(cm)\n";
+        sessionData.forEach(row => {
+            csvContent += `${row.timestamp},${row.raw},${row.med},${row.filt}\n`;
+        });
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", `ranging_data_${Date.now()}.csv`);
+        document.body.appendChild(link);
+        link.click();
+    }
+
+    function closeModal() { document.getElementById('analysisModal').style.display = "none"; }
+    function toggleBtn(running) {
+        document.getElementById('btnStart').disabled = running;
+        document.getElementById('btnStop').disabled = !running;
+        document.getElementById('realDist').disabled = running;
+    }
+    
+    function updateConfig() {
+        const cfg = {
+            rec_duration: document.getElementById('recDuration').value,
+            peak_threshold: document.getElementById('peakThreshold').value
+        };
+        socket.emit('config_update', cfg);
+    }
+
+    function addLog(msg, level='info') {
+        const box = document.getElementById('logBox');
+        const div = document.createElement('div');
+        div.className = 'log-item';
+        if(level==='warn') div.classList.add('log-warn');
+        if(level==='err') div.classList.add('log-err');
+        div.innerText = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        box.prepend(div);
+    }
+
+    function initCharts() {
+        const ctxWave = document.getElementById('waveformChart').getContext('2d');
+        chartWave = new Chart(ctxWave, {
+            type: 'line',
+            data: { labels: Array(500).fill(''), datasets: [{ label: 'Amp', data: [], borderColor: '#4fc3f7', borderWidth: 1, pointRadius:0, tension: 0.1 }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { min:-1, max:1, grid:{color:'#333'} }, x: { display:false } }, plugins: { legend: { display: false } } }
+        });
+        const ctxSpec = document.getElementById('spectrumChart').getContext('2d');
+        chartSpec = new Chart(ctxSpec, {
+            type: 'bar',
+            data: { labels: [], datasets: [{ label: 'Mag', data: [], backgroundColor: '#ff9800' }] },
+            options: { 
+                responsive: true, maintainAspectRatio: false, animation: false, 
+                scales: { 
+                    x: { display:true, ticks:{color:'#888', maxTicksLimit:10}, grid:{display:false} }, 
+                    y: { display:false, beginAtZero:true } 
+                }, 
+                plugins: { legend: { display: false } } 
+            }
+        });
+    }
+</script>
+</body>
+</html>
